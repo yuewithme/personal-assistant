@@ -22,7 +22,7 @@ export function newReminder(input: NewReminder, op: Operation): Reminder {
     calendar_rule: input.calendar_rule ?? 'GREGORIAN', repeat_rule_json: input.repeat_rule_json ?? null,
     urgency: input.urgency ?? 'NORMAL', status: 'OPEN', snooze_until_ms: null, postpone_count: 0,
     latest_op_id: op.op_id, base_op_id: null, conflict_fork_json: null,
-    scheduled_op_id: null, actual_notify_time_ms: null, acked_at_ms: null,
+    scheduled_op_id: null, actual_notify_time_ms: null, acked_at_ms: null, ack_seq: 0, ack_device_id: null,
     schedule_mode: 'UNSCHEDULED', updated_at_ms: op.created_at_ms,
   }
 }
@@ -43,13 +43,17 @@ export function scheduleState(task: Reminder) {
   return 'SYNCED_UNSCHEDULED'
 }
 
-export function withAck(task: Reminder, ack: AlarmAckPayload): Reminder {
+export function withAck(task: Reminder, ack: AlarmAckPayload, deviceId: string): Reminder {
+  if (ack.ackSeq !== undefined && (!Number.isSafeInteger(ack.ackSeq) || ack.ackSeq < 1)) {
+    throw new Error('排程序号必须为正整数')
+  }
   if (ack.scheduleMode !== 'PERMISSION_BLOCKED' && !Number.isSafeInteger(ack.actualNotifyTimeMs)) {
     throw new Error('缺少实际排程时刻')
   }
   return {
     ...task, scheduled_op_id: ack.scheduledOpId, actual_notify_time_ms: ack.actualNotifyTimeMs,
     schedule_mode: ack.scheduleMode, acked_at_ms: ack.ackedAtMs,
+    ack_seq: ack.ackSeq ?? 0, ack_device_id: deviceId,
     updated_at_ms: Math.max(task.updated_at_ms, ack.ackedAtMs),
   }
 }
@@ -62,6 +66,12 @@ export function changeReminder(base: Reminder, change: ReminderChange, op: Opera
     snooze_until_ms: null, conflict_fork_json: null,
   }
   switch (change.opType) {
+    case 'RESOLVE_CONFLICT': {
+      const ids: string[] = JSON.parse(base.conflict_fork_json ?? '[]').map((tip: { opId: string }) => tip.opId)
+      if (ids.length < 2 || ids.length !== change.resolvedOpIds.length || !ids.includes(change.baseOpId) ||
+          !ids.every(id => change.resolvedOpIds.includes(id))) throw new Error('待裁决分支已变化')
+      return { ...next, ...times(change.eventTimeMs, base.lead_minutes, change.notifyTimeMs), status: 'OPEN' }
+    }
     case 'RESCHEDULE':
       return { ...next, ...times(change.eventTimeMs, base.lead_minutes, change.notifyTimeMs),
         status: 'OPEN', postpone_count: base.postpone_count + 1 }
@@ -83,6 +93,7 @@ function branch(task: Reminder, deviceId: string) {
 }
 
 export function mergeReminder(current: Reminder, headDeviceId: string, next: Reminder, op: Operation) {
+  if (op.op_type === 'RESOLVE_CONFLICT') return next
   if (isClosed(current)) throw new Error('已结束的提醒不能重新排程')
   const onHead = current.latest_op_id === op.base_op_id
   const sameTime = current.event_time_ms === next.event_time_ms &&

@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS reminders (
   scheduled_op_id TEXT,
   actual_notify_time_ms INTEGER,
   acked_at_ms INTEGER,
+  ack_seq INTEGER NOT NULL DEFAULT 0,
+  ack_device_id TEXT,
   schedule_mode TEXT NOT NULL DEFAULT 'UNSCHEDULED',
   updated_at_ms INTEGER NOT NULL
 );
@@ -87,12 +89,20 @@ CREATE TABLE IF NOT EXISTS paired_devices (
   last_seen_at_ms INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS memory_tombstones (
+  tombstone_uid TEXT PRIMARY KEY,
+  source_uid TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  forgotten_at_ms INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS oplog.ops_log (
   op_id TEXT PRIMARY KEY,
   entity_type TEXT NOT NULL,
   entity_uid TEXT NOT NULL,
   base_op_id TEXT,
   device_id TEXT NOT NULL,
+  device_seq INTEGER NOT NULL DEFAULT 0,
   lamport_clock INTEGER NOT NULL,
   op_type TEXT NOT NULL,
   payload_json TEXT NOT NULL,
@@ -104,6 +114,14 @@ CREATE INDEX IF NOT EXISTS oplog.op_clock ON ops_log(lamport_clock);
 CREATE VIRTUAL TABLE IF NOT EXISTS linked_fts USING fts5(kind UNINDEXED, uid UNINDEXED, body UNINDEXED, tokens);
 CREATE VIRTUAL TABLE IF NOT EXISTS raw_fts USING fts5(kind UNINDEXED, uid UNINDEXED, body UNINDEXED, tokens);
 `)
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('reminders') WHERE name='ack_seq'").get()) {
+      db.exec(`ALTER TABLE reminders ADD COLUMN ack_seq INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE reminders ADD COLUMN ack_device_id TEXT;`)
+    }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('ops_log','oplog') WHERE name='device_seq'").get()) {
+      db.exec('ALTER TABLE oplog.ops_log ADD COLUMN device_seq INTEGER NOT NULL DEFAULT 0')
+    }
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS oplog.device_sequence ON ops_log(device_id,device_seq) WHERE device_seq > 0')
     return db
   } catch (error) {
     db.close()

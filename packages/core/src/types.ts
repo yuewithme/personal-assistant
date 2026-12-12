@@ -83,6 +83,8 @@ export interface Reminder {
   scheduled_op_id: string | null
   actual_notify_time_ms: number | null
   acked_at_ms: number | null
+  ack_seq: number
+  ack_device_id: string | null
   schedule_mode: 'UNSCHEDULED' | 'EXACT' | 'INEXACT_FALLBACK' | 'PERMISSION_BLOCKED'
   updated_at_ms: number
 }
@@ -98,29 +100,81 @@ export interface AlarmAckPayload {
   actualNotifyTimeMs: number | null
   scheduleMode: Exclude<Reminder['schedule_mode'], 'UNSCHEDULED'>
   ackedAtMs: number
+  ackSeq?: number
 }
 
 export interface OperationMeta {
   opId?: string
   deviceId?: string
+  deviceSeq?: number
   createdAtMs?: number
   lamportClock?: number
 }
 
 export type ReminderChange = OperationMeta & { taskUid: string, baseOpId: string } & (
   | { opType: 'RESCHEDULE', eventTimeMs: number, notifyTimeMs?: number }
+  | { opType: 'RESOLVE_CONFLICT', resolvedOpIds: string[], eventTimeMs: number, notifyTimeMs?: number }
   | { opType: 'SNOOZE', untilMs: number }
   | { opType: 'DISMISS' | 'COMPLETE' | 'CANCEL' }
 )
 
 export interface Operation {
   op_id: string
-  entity_type: 'RECORD' | 'REMINDER' | 'PROJECT' | 'DECISION'
+  entity_type: 'RECORD' | 'REMINDER' | 'PROJECT' | 'DECISION' | 'MEMORY_TOMBSTONE' | 'DEVICE_STATE'
   entity_uid: string
   base_op_id: string | null
   device_id: string
+  device_seq: number
   lamport_clock: number
   op_type: 'UPSERT' | ReminderChange['opType'] | 'ALARM_ACK'
   payload_json: string
   created_at_ms: number
+}
+
+export interface DeviceStatus {
+  device_id: string
+  device_name: string
+  platform: 'WINDOWS' | 'ANDROID'
+  public_key_b64: string
+  status: 'ACTIVE' | 'REVOKED'
+}
+
+export interface MemoryTombstone {
+  tombstone_uid: string
+  source_uid: string
+  scope: string
+  forgotten_at_ms: number
+}
+
+export interface SyncOp {
+  opId: string
+  entityType: Operation['entity_type']
+  entityUid: string
+  baseOpId: string | null
+  deviceId: string
+  deviceSeq: number
+  lamportClock: number
+  opType: Operation['op_type']
+  payloadJson: string
+  createdAtMs: number
+}
+
+export interface SyncEnvelope {
+  protocolVersion: 1
+  senderDeviceId: string
+  senderLamportClock: number
+  contiguousPeerSeq: number
+  missingPeerSeqRanges?: [number, number][]
+  ops: SyncOp[]
+  alarmAcks: AlarmAckPayload[]
+  permissionsHealth?: {
+    notifications: boolean
+    exactAlarm: boolean
+    notificationListener: boolean
+    batteryUnrestricted: boolean
+  }
+}
+
+export interface SyncTransport {
+  sync(peerId: string): Promise<void>
 }

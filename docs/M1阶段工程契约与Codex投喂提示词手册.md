@@ -180,8 +180,11 @@ export interface SyncEnvelope {
   };
 }
 ```
-- **第一层 `LanDirectTransport`**：Windows 使用 `bonjour-service`（MIT）宣告 `_personal-secretary._tcp.local` + `ws`（MIT）双向传帧 + `qrcode`（MIT）生成一次性配对二维码（**二维码仅含局域网端点、一次性短期配对令牌与公钥指纹，绝不直接写入长期共享对称密钥**）；先传 `SyncEnvelope` 动作与回执，再按文件 SHA-256 分块断点续传 `assets/` 原件。
-- **第二层 `WebDavEncryptedMailboxTransport`**：Windows 使用 `webdav`（MIT）+ `node:crypto`（Android 使用 `OkHttp` 自定义方法），仅传不含大附件的 `SyncEnvelope`（使用握手派生的密钥执行 `AES-256-GCM` 加密，密文单包上限 `64KB`，远端路径 `/secretary_mailbox/msg_<ts>_<randomHex>.bin`）；按 `opId` 去重、按 `deviceSeq` 校验连续收齐并落库成功后，立即发起 WebDAV `DELETE` 焚毁。
+- **密码学与字节级线路契约（`packages/core/src/{crypto,lan,mailbox}.ts` 已落地实现，Android 端 `M1-P4` 必须逐字节对齐）**：
+  - **身份密钥与派生**：设备密钥对为 `X25519`，公钥统一编码为 `SPKI DER Base64`（`public_key_b64`），指纹 `fingerprint = SHA-256(DER bytes)` 十六进制串；共享密钥通过 `HKDF-SHA256(ikm = X25519(priv, peerPub), salt, info = "personal-secretary/v1/" + purpose, len = 32)` 派生（`purpose` 取 `"lan"` 或 `"mailbox"`）。
+  - **AEAD 封包（`seal / unseal`）**：`AES-256-GCM`，二进制布局固定为 `[12B 随机 IV][ciphertext][16B AuthTag]`，附加认证数据 `AAD = UTF-8(context)`。
+  - **第一层 `LanDirectTransport`**：mDNS 服务类型 `_personal-secretary._tcp.local`；客户端 WebSocket 握手请求头携带 `x-device-id` 与 `x-public-key`；服务端首帧明文发送 `{ identity: DeviceStatus, nonce: base64(32B) }`，双方以 `salt = nonce, purpose = "lan"` 派生会话密钥；后续 RPC 第 `seq` 轮（从 `0` 递增）请求 `AAD = "request/" + seq`、响应 `AAD = "response/" + seq`；首轮必须走 `{ type: "auth", code?, name, platform }`，同步完 `SyncEnvelope` 后才允许按 `64KB` 分块读写 `assets/` 原件。
+  - **第二层 `WebDavEncryptedMailboxTransport`**：远端路径 `/secretary_mailbox/msg_<ts>_<16B随机hex>.bin`，单文件硬上限 `64KB`；二进制布局为 `[32B 随机 HKDF salt][seal(key, [16B batchId][uint32BE index][uint32BE count][UTF-8 SyncEnvelope切片], AAD = JSON.stringify([senderDeviceId, receiverDeviceId]))]`；乱序包须等前序 `device_seq` 全部连续落库推进 `contiguousPeerSeq` 后再发起 `DELETE` 焚毁。
 
 ---
 
@@ -218,7 +221,7 @@ export interface SyncEnvelope {
 
 ---
 
-### 提示词 2（`M1-P2`）：P1 边界补丁收口 + 双层零云服务器同步引擎（同网直连 + WebDAV 加密快递柜 + 乱序补传与丢机吊销）
+### 提示词 2（`M1-P2` · 已完成并通过验收存档）：P1 边界补丁收口 + 双层零云服务器同步引擎（同网直连 + WebDAV 加密快递柜 + 乱序补传与丢机吊销）
 
 ```text
 请先完整阅读 `AGENTS.md`、`docs/GitHub开源项目选型与架构复核.md`（重点看“P1–P5 按什么顺序接入”中的 P2 及“三个会影响选型的工程细节” 1-3 条）以及 `docs/M1阶段工程契约与Codex投喂提示词手册.md` 第一章最新同步契约，同时检查已落地的 `packages/core/src/{types,database,vault,reminders,snapshots,time,calendar}.ts`。
@@ -262,8 +265,9 @@ export interface SyncEnvelope {
 请先完整阅读 `AGENTS.md`、`个人助理产品需求文档.md`（第二、三、六章）、`docs/GitHub开源项目选型与架构复核.md`（重点看 P3 桌面端选型与 Electron 安全隔离警告）及 `docs/M1阶段工程契约与Codex投喂提示词手册.md`，在 `apps/desktop` 实现 **M1-P3：Windows 极速桌面端**。直接复用已通过验收的 `@assistant/core`，不预加载重型电子表格引擎，不写无关说明文档。
 
 ### 具体交付要求
-1. **Electron 安全隔离与壳核分离极速架构（Electron + React + TypeScript + Vite）**：
-   - 主进程持有 `@assistant/core` 的 `PersonalAssistantVault` 与 `LanDirectTransport` / `WebDavEncryptedMailboxTransport` 服务。
+1. **Electron 安全隔离、原生模块 ABI 兼容与壳核分离极速架构（Electron + React + TypeScript + Vite）**：
+   - 主进程直接复用 `@assistant/core` 已导出的 `PersonalAssistantVault`、`SyncEngine`、`LanDirectTransport`、`WebDavEncryptedMailboxTransport`、`parseChineseTime` 与 `scheduleState`。本机 `X25519` 身份私钥与 WebDAV 密码通过 Electron `safeStorage`（加密落主进程本地用户数据区，**严禁写入 `PersonalAssistantVault` 目录**）持久化并传入 `new SyncEngine(vault, { privateKey })`。
+   - **原生模块 ABI 保护红线**：引入 Electron 时注意 `better-sqlite3` 原生绑定在 Node（Vitest）与 Electron 主进程间的 ABI 兼容性——交付时既要保证 Electron 主进程正常打开 SQLite，**也绝不能破坏根目录 `pnpm run test`（`@assistant/core` 的 17 条 Vitest 测试必须继续全绿）**。
    - **安全红线（严禁照搬部分 `electron-vite` 模板开启 `nodeIntegration` 的危险子窗口写法）**：主窗口与速记子浮窗**必须全部强制设置 `contextIsolation: true, nodeIntegration: false, sandbox: true`**，仅通过类型安全的 `contextBridge` Preload 白名单暴露明确业务动作（绝不向渲染进程裸露通用 `fs` / `ipcRenderer`）。
    - 系统托盘常驻 + 两个独立全局快捷键：
      - 快捷键 A（随手交代建提醒，调用 `@assistant/core` 的 `parseChineseTime`）与快捷键 B（极速学习速记胶囊）：启动时预创建隐藏轻量浮窗，按下快捷键**唤起至输入框获焦 `<= 300ms`**；回车保存后**自动隐藏并将系统焦点归还给唤起前的原活动窗口**。
@@ -295,7 +299,7 @@ export interface SyncEnvelope {
 ### 具体交付要求
 1. **离线优先 Room 仓库、共享调休表与 OkHttp 双层同步客户端**：
    - 参考 Android 官方 Now in Android 离线优先仓库分层，建立与 `@assistant/core` 完全对齐的 Room 表（含 `device_seq`、`ack_seq`、`conflict_fork_json`、`group_uid`）及本地原件目录；打包共用 `packages/core/src/holiday-cn/{2026,2027}.json` 法定调休数据（未覆盖年份提示“调休表待更新”）。电脑关机时，手机速记、建提醒、本地检索与闹钟触发 **100% 独立闭环**。
-   - 使用 `OkHttp`（Apache-2.0）同时实现：① 同 Wi-Fi / 热点下扫码握手配对（ECDH/X25519 协商，私钥与 WebDAV 凭据存入 `Android Keystore`，绝不明文落盘）及 WebSocket `SyncEnvelope` 双向同步（维护 `contiguousPeerSeq` 与 `missingPeerSeqRanges` 乱序补传，先传动作回执再分批续传图片/`.opus` 录音）；② 外网下通过 `OkHttp` 自定义 WebDAV 方法（`PROPFIND/PUT/GET/DELETE`）收发 `<64KB` `AES-256-GCM` 密文小纸条并取走即焚；③ 新手机扫码后拉取 `BootstrapSnapshot` 3 分钟内批量重排全部未到期本地闹钟。
+   - 使用 `OkHttp`（Apache-2.0）及标准 `X25519 + HKDF-SHA256 + AES-256-GCM` 逐字节对齐 `packages/core/src/{crypto,lan,mailbox}.ts`（详见手册第一章第 4 节二进制与 AAD 规范）同时实现：① 同 Wi-Fi / 热点下扫码握手配对（私钥与 WebDAV 凭据存入 `Android Keystore`，绝不明文落盘）及 WebSocket `SyncEnvelope` 双向同步（携带 `x-device-id` / `x-public-key` 头，维护 `contiguousPeerSeq` 与 `missingPeerSeqRanges` 乱序补传，先传动作回执再分批续传图片/`.opus` 录音）；② 外网下通过 `OkHttp` 自定义 WebDAV 方法（`PROPFIND/PUT/GET/DELETE`）按 `[32B salt][seal(24B分片头+切片)]` 格式收发 `<64KB` 密文小纸条并在前序连续落库后焚毁；③ 新手机扫码后调用 `bootstrap` RPC 拉取未到期提醒 3 分钟内批量重排全部本地闹钟。
 2. **`AlarmManager` 精确闹钟引擎、重启/授权恢复与带 `ackSeq` 因果回执**：
    - 参考 `Super Productivity`（MIT）的 `ReminderNotificationHelper`、`BootReceiver`、`ExactAlarmPermissionReceiver` 的权限分支与重排时机，但必须做三项关键改造：
      1) 存储全部走本地 Room，按稳定 `taskUid` 覆盖更新/取消 `PendingIntent` 杜绝双响，异常严禁伪报成功；

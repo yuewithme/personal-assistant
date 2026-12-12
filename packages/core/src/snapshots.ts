@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
 import type Database from 'better-sqlite3'
-import type { Decision, EvidenceRef, Operation, Project, Reminder, VaultRecord } from './types'
+import type { Decision, DeviceStatus, EvidenceRef, MemoryTombstone, Operation, Project, Reminder, VaultRecord } from './types'
 import { indexText } from './database'
 
 const folders = ['docs', 'sheets', 'tables', 'projects', 'contacts', 'ledger', 'assets', 'records',
@@ -13,11 +13,12 @@ export function initFolders(root: string) {
   for (const file of ['memory/decisions.jsonl', 'memory/tombstones.jsonl', 'operations.jsonl']) {
     if (!existsSync(join(root, file))) writeFileSync(join(root, file), '', { flag: 'wx' })
   }
-  const active = join(root, 'reminders/active_reminders.json')
-  if (!existsSync(active)) writeFileSync(active, '[]\n', { flag: 'wx' })
+  for (const path of ['reminders/active_reminders.json', 'memory/devices_status.json']) {
+    if (!existsSync(join(root, path))) writeFileSync(join(root, path), '[]\n', { flag: 'wx' })
+  }
 }
 
-function replace(path: string, text: string) {
+export function replace(path: string, text: string) {
   mkdirSync(dirname(path), { recursive: true })
   const temp = path + '.' + randomUUID() + '.tmp'
   writeFileSync(temp, text)
@@ -29,7 +30,46 @@ function jsonLines(rows: unknown[]) {
 }
 
 function readLines<T>(path: string): T[] {
-  return readFileSync(path, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line))
+  const lines = readFileSync(path, 'utf8').split(/\r?\n/).filter(line => line.trim())
+  const rows: T[] = []
+  for (const [index, line] of lines.entries()) {
+    try {
+      rows.push(JSON.parse(line))
+    } catch (error) {
+      if (index !== lines.length - 1) throw error
+    }
+  }
+  return rows
+}
+
+export function saveDevices(root: string, db: Database.Database) {
+  const rows = db.prepare('SELECT device_id, device_name, platform, public_key_b64, status FROM paired_devices ORDER BY device_id').all()
+  replace(join(root, 'memory/devices_status.json'), JSON.stringify(rows, null, 2) + '\n')
+}
+
+export function saveTombstones(root: string, db: Database.Database) {
+  const rows = db.prepare('SELECT * FROM memory_tombstones ORDER BY tombstone_uid').all()
+  replace(join(root, 'memory/tombstones.jsonl'), jsonLines(rows))
+}
+
+export function readOperations(root: string) {
+  const file = join(root, 'operations.jsonl')
+  const unique = new Map<string, Operation>()
+  for (const row of readLines<Operation>(file)) {
+    const previous = unique.get(row.op_id)
+    if (!previous || row.created_at_ms >= previous.created_at_ms) unique.set(row.op_id, row)
+  }
+  const seq = new Map<string, number>()
+  for (const op of unique.values()) {
+    const last = seq.get(op.device_id) ?? 0
+    if (!op.device_seq) op.device_seq = last + 1
+    seq.set(op.device_id, Math.max(last, op.device_seq))
+  }
+  // Leave a clean line boundary for the first append after a crash or P1 migration.
+  const rows = [...unique.values()]
+  const clean = jsonLines(rows)
+  if (readFileSync(file, 'utf8') !== clean) replace(file, clean)
+  return rows
 }
 
 function readJson<T>(path: string): T {
@@ -58,13 +98,14 @@ export function saveRecords(root: string, db: Database.Database, captured: numbe
 
 export function saveReminders(root: string, db: Database.Database, task: Reminder) {
   const active = db.prepare("SELECT * FROM reminders WHERE status NOT IN ('DONE','CANCELED') ORDER BY task_uid").all()
-  replace(join(root, 'reminders/active_reminders.json'), JSON.stringify(active, null, 2) + '\n')
   if (task.status === 'DONE' || task.status === 'CANCELED') {
     const year = new Date(task.updated_at_ms + 8 * 3600_000).getUTCFullYear()
     const closed = db.prepare(`SELECT * FROM reminders WHERE status IN ('DONE','CANCELED')
       AND strftime('%Y', updated_at_ms/1000, 'unixepoch', '+8 hours') = ? ORDER BY task_uid`).all(String(year))
     replace(join(root, 'reminders', `history_${year}.jsonl`), jsonLines(closed))
   }
+  // Commit the terminal row before dropping its active copy.
+  replace(join(root, 'reminders/active_reminders.json'), JSON.stringify(active, null, 2) + '\n')
 }
 
 export function saveDecisions(root: string, db: Database.Database) {
@@ -113,6 +154,12 @@ export function saveProjectFiles(root: string, db: Database.Database, uid: strin
 }
 
 export function* readSnapshots(root: string) {
+  for (const row of readJson<DeviceStatus[]>(join(root, 'memory/devices_status.json'))) {
+    yield { table: 'paired_devices', row } as const
+  }
+  for (const row of readLines<MemoryTombstone>(join(root, 'memory/tombstones.jsonl'))) {
+    yield { table: 'memory_tombstones', row } as const
+  }
   for (const slug of readdirSync(join(root, 'projects'))) {
     const file = join(root, 'projects', slug, 'timeline.json')
     if (!existsSync(file)) continue
@@ -127,13 +174,23 @@ export function* readSnapshots(root: string) {
     for (const row of readLines<VaultRecord>(file)) yield { table: 'records', row } as const
   }
   const dir = join(root, 'reminders')
+  const tasks = new Map<string, Reminder>()
+  function keepLatest(row: Reminder) {
+    const old = tasks.get(row.task_uid)
+    if (!old || row.updated_at_ms > old.updated_at_ms ||
+        (row.updated_at_ms === old.updated_at_ms && (row.ack_seq > old.ack_seq ||
+          (old.status !== 'DONE' && old.status !== 'CANCELED')))) {
+      tasks.set(row.task_uid, { ...row, ack_seq: row.ack_seq ?? 0, ack_device_id: row.ack_device_id ?? null })
+    }
+  }
   for (const name of readdirSync(dir)) {
     if (!/^history_\d{4}\.jsonl$/.test(name)) continue
-    for (const row of readLines<Reminder>(join(dir, name))) yield { table: 'reminders', row } as const
+    for (const row of readLines<Reminder>(join(dir, name))) keepLatest(row)
   }
-  for (const row of readJson<Reminder[]>(join(dir, 'active_reminders.json'))) yield { table: 'reminders', row } as const
+  for (const row of readJson<Reminder[]>(join(dir, 'active_reminders.json'))) keepLatest(row)
+  for (const row of tasks.values()) yield { table: 'reminders', row } as const
   for (const row of readLines<Decision>(join(root, 'memory/decisions.jsonl'))) yield { table: 'decisions', row } as const
-  for (const row of readLines<Operation>(join(root, 'operations.jsonl'))) yield { table: 'oplog.ops_log', row } as const
+  for (const row of readOperations(root)) yield { table: 'oplog.ops_log', row } as const
 }
 
 export function indexDocs(root: string, db: Database.Database, dir = join(root, 'docs')) {

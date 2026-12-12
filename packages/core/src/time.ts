@@ -64,36 +64,52 @@ export interface ParseOptions {
   nowMs?: number
   timeZoneId?: string
   morningTime?: string
+  eveningTime?: string
 }
 
 export function parseChineseTime(text: string, options: ParseOptions = {}) {
   const zone = options.timeZoneId ?? SHANGHAI
   const now = options.nowMs ?? Date.now()
   const today = localClock(now, zone).date
-  const lead = /[，,\s]*提前([\d零一二两三四五六七八九十]+)分钟(?:提醒我)?/.exec(text)
-  const leadMinutes = lead ? numberOf(lead[1]) : 0
+  const lead = /[，,\s]*提前(半|[\d零一二两三四五六七八九十]+)(小时|分钟)(?:提醒我|叫我)?/.exec(text)
+  const leadMinutes = lead ? (lead[1] === '半' ? 0.5 : numberOf(lead[1])) * (lead[2] === '小时' ? 60 : 1) : 0
   const body = lead ? text.replace(lead[0], '') : text
-  const match = /^(今天|明天|后天|明早)?(凌晨|早上|上午|中午|下午|晚上)?(?:([\d零〇一二两三四五六七八九十]+)(?:点|时|[:：])(?:(半)|([\d零〇一二两三四五六七八九十]+)分?)?)?/u.exec(body.trim())!
-  const [prefix, day, period, hourText, half, minuteText] = match
+  const when = /今天|明天|后天|明早|今晚|明晚|(下)?(?:周|星期)([一二三四五六日天])|([\d一二三四五六七八九十]+)月([\d零一二三四五六七八九十]+)[日号]/.exec(body)
+  const day = when?.[0]
+  const period = /凌晨|早上|上午|中午|下午|晚上/.exec(body)?.[0]
+  // In 周四两点 the adjacent numerals belong to different fields.
+  const clock = /([\d零〇一二两三四五六七八九十]+)(?:点|时|[:：])(?:(半|一刻|三刻)|([\d零〇一二两三四五六七八九十]+)分?)?/.exec(body.replace(day ?? '', ' '))
   const morning = day === '明早' || period === '早上' || period === '上午'
-  let date = addDays(today, day === '明天' || day === '明早' ? 1 : day === '后天' ? 2 : 0)
+  const evening = day === '今晚' || day === '明晚' || period === '晚上'
+  let date = addDays(today, day?.startsWith('明') ? 1 : day === '后天' ? 2 : 0)
+  if (when?.[2]) {
+    const current = (new Date(dateMs(today)).getUTCDay() + 6) % 7
+    const delta = '一二三四五六日'.indexOf(when[2].replace('天', '日')) - current
+    date = addDays(today, when[1] ? delta + 7 : (delta + 7) % 7)
+  } else if (when?.[3]) {
+    const md = [when[3], when[4]].map(n => String(numberOf(n)).padStart(2, '0')).join('-')
+    date = String(Number(today.slice(0, 4)) + Number(md < today.slice(5))) + '-' + md
+  }
   let time: string | undefined
-  if (hourText) {
-    let hour = numberOf(hourText)
-    const minute = half ? 30 : minuteText ? numberOf(minuteText) : 0
+  if (clock) {
+    let hour = numberOf(clock[1])
+    const minute = clock[2] === '一刻' ? 15 : clock[2] === '半' ? 30 : clock[2] === '三刻' ? 45 : numberOf(clock[3] ?? '0')
     if (hour === 12 && (period === '凌晨' || morning)) hour = 0
-    else if (hour < 12 && (period === '下午' || period === '晚上' || period === '中午' ||
-        (!period && !morning && !/[:：]/.test(prefix) && hour >= 1 && hour <= 6))) hour += 12
+    else if (hour < 12 && (period === '下午' || evening || period === '中午' ||
+        (!period && !morning && !/[:：]/.test(clock[0]) && hour >= 1 && hour <= 6))) hour += 12
     time = String(hour).padStart(2, '0') + ':' + String(minute).padStart(2, '0')
   } else if (morning) {
     if (!options.morningTime) return { needsClarification: true, slot: 'MORNING' } as const
     time = options.morningTime
+  } else if (evening) {
+    if (!options.eveningTime) return { needsClarification: true, slot: 'EVENING' } as const
+    time = options.eveningTime
   }
-  const title = (time ? body.trim().slice(prefix.length) : body.trim())
-    .replace(/^[，,\s]*(?:我要|记得|提醒我)?\s*/, '').replace(/[。！!]+$/, '')
+  const title = (time ? body.replace(day ?? '', '').replace(period ?? '', '').replace(clock?.[0] ?? '', '') : body)
+    .replace(/^[，,\s]*(?:(?:我要|记得|提醒我|叫我)在?)*[，,\s]*/, '').replace(/[。！!]+$/, '').trim()
   let event = time ? wallTimeToMs(date, time, zone) : null
-  if (time && event !== null && !day && event < now) {
-    date = addDays(date, 1)
+  if (time && event !== null && (!day || when?.[2]) && event < now) {
+    date = addDays(date, day ? 7 : 1)
     event = wallTimeToMs(date, time, zone)
   }
   const notify = event === null ? null : event - leadMinutes * 60_000
