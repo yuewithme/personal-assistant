@@ -1,0 +1,33 @@
+{
+  "name": "@assistant/desktop",
+  "productName": "个人助理",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.cjs",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs && vite build",
+    "start": "electron .",
+    "dev": "pnpm run build && pnpm start"
+  },
+  "dependencies": {
+    "@assistant/core": "workspace:*",
+    "@milkdown/crepe": "7.25.0",
+    "@milkdown/kit": "7.25.0",
+    "better-sqlite3": "12.11.1",
+    "chokidar": "6.0.1",
+    "koffi": "3.5.0",
+    "lucide-react": "1.91.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "electron": "42.11.18",
+    "esbuild": "0.28.2",
+    "vite": "8.4.2"
+  }
+}
