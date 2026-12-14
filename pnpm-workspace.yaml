@@ -1,4 +1,5 @@
 packages:
   - 'packages/*'
   - 'apps/desktop'
+  - 'apps/android/ui-preview'
   - 'tools/*'
