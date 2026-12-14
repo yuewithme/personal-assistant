@@ -4,3 +4,14 @@ scratch/*
 .test-tmp/
 coverage/
 PersonalAssistantVault/
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.key
+*.pem
+*.apk
+*.aab

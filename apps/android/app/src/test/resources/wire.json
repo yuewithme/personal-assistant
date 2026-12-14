@@ -1,0 +1,12 @@
+{
+  "a": "MCowBQYDK2VuAyEAj0DFrbaPJWJK5bIU6nZ6bslNgp09e14a0bpvPiE4KF8=",
+  "b": "MCowBQYDK2VuAyEANYBy1jZYgNGu6jKa35EhODhR7SGijjt16WXQ0s0WYlQ=",
+  "lan": "32bbdec59813a3730707068c67d5b09559ff8e99cc3463ce8c5a2e6913aa9512",
+  "mailbox": "2e096cb29866da0a1f745e8b37e25c9e94a1dda4b9620728c7cc5bb4ee130d77",
+  "auth": "{\"type\":\"auth\",\"name\":\"手机\",\"platform\":\"ANDROID\"}",
+  "packet": "gIGCg4SFhoeIiYqLrCtR6KSdAGiMVuXkYZrXRrYCLTqu85q/vg0VyD7Dr8PdIAWX7ncaRlrO74X5r7SOCZp/Edsz7g8IEL+AUxTeNhywCRs=",
+  "chunks": [
+    "c76b251fe2ba5ce35524776ded7051bb2fc68cd9f9e2c10a590865c381c5b5e0",
+    "49221f53bbedb3af4fe12042bca8228b2760b1b6c08b08557187a969131d6b55"
+  ]
+}
