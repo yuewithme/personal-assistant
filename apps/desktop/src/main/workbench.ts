@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
-import { parseChineseTime, type PersonalAssistantVault, type Project } from '@assistant/core'
+import type { Base } from '../bitable'
+import { wallTimeToMs, parseChineseTime, type PersonalAssistantVault, type Project } from '@assistant/core'
 import { clock, dateKey, dayAfter, type Category, type Item, type Task } from '../shared'
 import { crmKeys, emptyState, type CRM, type WorkChange, type AssistantStateSnapshot } from '../ui/services/assistantService'
 import type { CommitmentItem, ProjectItem, TodoItem, PhoneStreamItem } from '../ui/types/assistant'
@@ -162,9 +163,45 @@ export class Workbench {
     for(const c of this.crm.commitments) if(c.reminderId && c.status!=='done' && closed(c.reminderId)) { c.status='done';changed=true }
     if(changed) write(this.crmPath,this.crm)
   }
-  save(changes:WorkChange) {
+  private planDates=(before:Base,after:Base)=>{
+    const original=new Map(before.records.map(r=>[r.id,r.cells]))
+    const updates=new Map<string,{baseOpId:string,eventTimeMs:number,notifyTimeMs:number}>()
+    const dates=after.fields.filter(f=>f.kind==='date')
+    const links=after.fields.filter(f=>f.kind==='reminder')
+    for(const row of after.records){
+      const old=original.get(row.id)
+      for(const f of dates){
+        const date=row.cells[f.id]
+        if(!old||!date||date===old[f.id]||typeof date!=='string')continue
+        for(const link of links){
+          const id=row.cells[link.id]
+          if(!id||typeof id!=='string')continue
+          const t=this.vault.getReminder(id)
+          if(!t||t.status==='DONE'||t.status==='CANCELED')continue
+          if(t.conflict_fork_json)throw new Error('请先裁决改期分支')
+          // Date-only edits never invent an alarm for a task with no clock.
+          if(t.event_time_ms===null)continue
+          const tz=t.time_zone_id||zone
+          const time=new Intl.DateTimeFormat('en-GB',{timeZone:tz,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(t.event_time_ms)
+          const eventTimeMs=wallTimeToMs(date,time,tz)
+          if(updates.has(id)&&updates.get(id)!.eventTimeMs!==eventTimeMs)throw new Error('同一提醒不能同时改到两个日期')
+          updates.set(id,{baseOpId:t.latest_op_id,eventTimeMs,notifyTimeMs:eventTimeMs-t.lead_minutes*60000})
+        }
+      }
+    }
+    return ()=>{for(const [taskUid,op] of updates)this.vault.applyReminderOperation({taskUid,opType:'RESCHEDULE',...op})}
+  }
+  async prepare(changes:WorkChange) {
+    const books=new Map<string,Buffer>()
+    for(const f of changes.files??[]){
+      const data=await this.catalog.prepare(f)
+      if(data)books.set(f.id,data)
+    }
+    return books
+  }
+  save(changes:WorkChange,books?:Map<string,Buffer>) {
     const versions:Record<string,string>={}
-    for(const file of changes.files??[]) versions[file.id]=this.catalog.save(file)
+    for(const file of changes.files??[]) versions[file.id]=this.catalog.save(file,books?.get(file.id),this.planDates)
     for(const folder of changes.folders??[]) this.catalog.expand(folder)
     for(const key of ['recentProjectIds','recentFileIds'] as const) if(changes[key]) this.prefs[key]=changes[key]
     // Core refreshes the project brief even when it is a linked reminder that is created first.
@@ -322,7 +359,11 @@ export class Workbench {
       project_uid:projectId??null,raw_text:name,asset_rel_path:rel})
     return {path:rel,id:r.record_uid,hash:key}
   }
-  initialize() {
+  async initialize() {
+    if(readdirSync(join(this.root,'docs')).length){
+      await this.catalog.upgrade(this.prefs.demo?.files)
+      if(this.prefs.demo)this.persist()
+    }
     for(const id of this.prefs.hidden) if(this.vault.getReminder(id)) this.cancelHidden(id)
     if(existsSync(this.prefsPath)) return
     if(existsSync(this.crmPath)||this.projects.size||this.vault.db.prepare(
@@ -336,7 +377,7 @@ export class Workbench {
     const folders=this.catalog.read().folders.filter(f=>f.id!=='root')
     for(const f of sample.files) f.folderId=folders.find(x=>x.name===f.folderName)!.id
     for(const c of sample.contracts) c.deadlineDate=dayAfter(dateKey(),c.daysLeftToNotify)
-    const versions=this.save({...sample,folders:[]})
+    const versions=this.save({...sample,folders:[]},await this.prepare(sample))
     const note=this.vault.saveRecord({source_type:'QUICK_NOTE',raw_text:'把书柜玻璃门的报价和插座尺寸放进方案里。',project_uid:sample.projects[0].id})
     const reminder=this.vault.createReminder({title:'复核书柜方案',event_time_ms:null,source_record_uid:note.record_uid})
     this.prefs.demo={ids:[...crmKeys.flatMap(k=>this.crm[k].map(x=>x.id)),...sample.projects.map(p=>p.id),

@@ -291,9 +291,12 @@ export interface WorkspaceFile {
   projectName?: string;
   // For md
   markdownContent?: string;
+  rich?: {blocks:unknown[], parts:string[]};
   externalDiskContent?: string;
   linkedStreamIds?: string[];
-  // For bitable
+  base?: import('../../bitable').Base;
+  workbook?: import('@univerjs/presets').IWorkbookData;
+  // Legacy input for upgrading existing files and examples.
   bitableRows?: BitableRow[];
   // For xlsx
   sheets?: SpreadsheetSheet[];

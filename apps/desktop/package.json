@@ -5,7 +5,9 @@
   "private": true,
   "type": "module",
   "main": "dist/main.cjs",
-  "engines": { "node": ">=22.12.0" },
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs && vite build",
@@ -14,10 +16,19 @@
   },
   "dependencies": {
     "@assistant/core": "workspace:*",
-    "@milkdown/crepe": "7.25.0",
-    "@milkdown/kit": "7.25.0",
+    "@blocknote/code-block": "0.57.1",
+    "@blocknote/core": "0.57.1",
+    "@blocknote/mantine": "0.57.1",
+    "@blocknote/react": "0.57.1",
+    "@tanstack/react-table": "8.21.3",
+    "@tanstack/react-virtual": "3.14.34",
+    "@univerjs/preset-sheets-core": "1.6.3",
+    "@univerjs/preset-sheets-filter": "1.6.3",
+    "@univerjs/preset-sheets-sort": "1.6.3",
+    "@univerjs/presets": "1.6.3",
     "better-sqlite3": "12.11.1",
     "chokidar": "6.0.1",
+    "exceljs": "4.4.0",
     "koffi": "3.5.0",
     "lucide-react": "1.91.0",
     "react": "19.3.1",

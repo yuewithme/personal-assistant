@@ -46,10 +46,11 @@ export function parseMarkdownToBlocks(markdown:string):DocBlock[]{
     const b=blocks.at(-1)
     if(!b || b.original)return
     const raw=lines.slice(last,i).join(eol)
-    const end=i<lines.length?eol:''
     let j=i
     while(j<lines.length&&!lines[j].trim())j++
-    b.original={signature:signature(b),raw,leading:blocks.length===1?eol.repeat(last):'',separator:end+eol.repeat(Math.max(0,Math.min(j,lines.length-1)-i))}
+    const leading=blocks.length===1&&last?lines.slice(0,last).join(eol)+eol:''
+    const separator=(i<lines.length?eol:'')+lines.slice(i,j).join(eol)+(i<j&&j<lines.length?eol:'')
+    b.original={signature:signature(b),raw,leading,separator}
   }
   while(i<lines.length){
     const raw = lines[i];
@@ -61,6 +62,15 @@ export function parseMarkdownToBlocks(markdown:string):DocBlock[]{
       continue;
     }
 
+    const alert=/^> \[!(NOTE|TIP|WARNING|CAUTION)\](.*)$/.exec(raw)
+    if(alert){
+      const content:string[]=[]
+      i++
+      while(i<lines.length&&lines[i].startsWith('>'))content.push(lines[i++].replace(/^> ?/,''))
+      blocks.push({id:nextBlockId(),type:'callout',text:content.join('\n'),fence:raw})
+      continue
+    }
+
     // :::callout
     if (trimmed.startsWith(':::callout')) {
       const inner: string[] = [];
@@ -70,7 +80,7 @@ export function parseMarkdownToBlocks(markdown:string):DocBlock[]{
         i++;
       }
       i++;
-      blocks.push({ id: nextBlockId(), type: 'callout', text: inner.join('\n').trim() });
+      blocks.push({ id: nextBlockId(), type: 'callout', fence:trimmed, text: inner.join('\n').trim() });
       continue;
     }
 

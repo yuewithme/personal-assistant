@@ -1,3 +1,5 @@
+import { Workbook } from 'exceljs'
+import { type Base, kinds, cellValue } from '../src/bitable'
 import { generateKeyPairSync } from 'node:crypto'
 import { existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -134,10 +136,10 @@ describe('工作台 IPC 与 Vault', () => {
     expect(desk.search('本地草稿')[0].uid).toBe(path)
   })
 
-  it('目录树、表格 JSON 与 CSV 同步移动、软删、撤销，重开后仍能读取',()=>{
+  it('目录树、表格 JSON 与 CSV 同步移动、软删、撤销，重开后仍能读取',async()=>{
     desk.manage({action:'folder',name:'书房'})
     const folder=desk.workbench().folders.find(x=>x.name==='书房')!
-    desk.saveWork({files:[{id:'table',folderId:folder.id,folderName:'书房',updatedAt:'',name:'报价',kind:'xlsx',
+    await desk.saveWork({files:[{id:'table',folderId:folder.id,folderName:'书房',updatedAt:'',name:'报价',kind:'xlsx',
       starred:false,sheets:[{id:'sheet',name:'采购',columns:['A'],rows:[{id:'row',cells:{A:'玻璃,门'}}]}]}]})
     const root=vault.vaultPath
     const csv=join(root,'docs/书房/报价.csv')
@@ -150,25 +152,25 @@ describe('工作台 IPC 与 Vault', () => {
     expect(readdirSync(join(root,'.trash',token))).toContain('报价.csv')
     desk.restore(token)
     expect(()=>desk.restore(token)).toThrow()
-    expect(connect().workbench().files[0].sheets?.[0].rows[0].cells.A).toBe('玻璃,门')
+    expect(connect().workbench().files[0].workbook?.sheets.sheet?.cellData?.[0][0].v).toBe('玻璃,门')
     expect(()=>desk.manage({action:'rename',id:'table',name:'../secret'})).toThrow()
   })
 
-  it.each(['待办','项目','往来'])('从%s完成后，三处同时完结并生成唯一尾款事项',(origin)=>{
+  it.each(['待办','项目','往来'])('从%s完成后，三处同时完结并生成唯一尾款事项',async(origin)=>{
     desk.capture({mode:'reminder',text:'小李借走电池'})
     const base=desk.workbench()
     vault.saveProject({name:'木工',slug:'wood',project_uid:'wood'})
     const p=createNextProjectStep(desk.workbench().projects[0],{resultNote:'订金已付',nextTitle:'验收书柜',
       ownerMode:'waiting_other',contactId:base.people[0].id,contactName:'小李',followUpTime:'明晚八点'})
     p.procurement={totalQuote:1000,paidDeposit:300,remainingBalance:700,balanceTriggerNote:'验收'}
-    desk.saveWork({projects:[p]})
+    await desk.saveWork({projects:[p]})
     const s=connect().workbench()
     const c=s.commitments.find(x=>x.stepId)!
     const t=s.todos.find(x=>x.id===c.reminderId)!
     expect(t).toMatchObject({eventTime:'20:00',receiptLabel:'已记录，等手机同步'})
     if(origin==='待办')desk.complete(t.id,t.head!)
-    if(origin==='项目')desk.saveWork({projects:[{...s.projects[0],steps:s.projects[0].steps.map(x=>({...x,status:'done'}))}]})
-    if(origin==='往来')desk.saveWork({commitments:[{...c,status:'done'}]})
+    if(origin==='项目')await desk.saveWork({projects:[{...s.projects[0],steps:s.projects[0].steps.map(x=>({...x,status:'done'}))}]})
+    if(origin==='往来')await desk.saveWork({commitments:[{...c,status:'done'}]})
     const end=connect().workbench()
     expect(end.projects[0].steps[0].status).toBe('done')
     expect(end.commitments.find(x=>x.id===c.id)?.status).toBe('done')
@@ -202,8 +204,8 @@ describe('工作台 IPC 与 Vault', () => {
     expect(next.search('复习').some(x=>x.kind==='REMINDER')).toBe(true)
   })
 
-  it('演示种子只初始化一次，清理保留用户自行创建的资料',()=>{
-    desk.initialize()
+  it('演示种子只初始化一次，清理保留用户自行创建的资料',async()=>{
+    await desk.initialize()
     const sample=desk.workbench()
     expect(sample.demo).toBe(true)
     expect(sample.files.some(x=>x.kind==='bitable')).toBe(true)
@@ -215,7 +217,7 @@ describe('工作台 IPC 与 Vault', () => {
     expect(desk.workbench().files).toHaveLength(sample.files.length+1)
     desk.clearDemo()
     const again=connect()
-    again.initialize()
+    await again.initialize()
     const empty=again.workbench()
     expect(empty.demo).toBe(false)
     expect(empty.files.map(f=>f.name)).toEqual(['我的文档.md'])
@@ -239,13 +241,13 @@ describe('工作台 IPC 与 Vault', () => {
     expect(desk.search('照片').find(x=>x.kind==='DOCUMENT')?.uid).toBe('docs/改造/照片.md')
   })
 
-  it('工作台数据删库冷重建，保留项目资料、有效结论和人脉跟进',()=>{
+  it('工作台数据删库冷重建，保留项目资料、有效结论和人脉跟进',async()=>{
     const root=vault.vaultPath
     vault.saveProject({name:'阅读',slug:'book',project_uid:'book'})
     const project=desk.workbench().projects[0]
     project.briefItems=[{id:'active',tier:'E2_DECIDED',statement:'红色封面',date:'今天'},
       {id:'old',tier:'SUPERSEDED',statement:'蓝色封面',date:'昨天'}]
-    desk.saveWork({projects:[project],commitments:[{id:'contact',personId:'li',personName:'小李',title:'确认交付',
+    await desk.saveWork({projects:[project],commitments:[{id:'contact',personId:'li',personName:'小李',title:'确认交付',
       dueLabel:'明晚八点',status:'open',direction:'waiting_on',contextNote:''}]})
     desk.createDoc('交付')
     const doc=desk.workbench().files[0]
@@ -271,5 +273,122 @@ describe('工作台 IPC 与 Vault', () => {
     for(const b of blocks) if(b.type!=='diagram') b.text+='改'
     const edited=serializeBlocksToMarkdown(blocks)
     for(const s of ['#### 标题改','###### 小节改',':::details 详情','\x60\x60\x60ts','vault-media://local/assets/image.png'])expect(edited).toContain(s)
+  })
+
+  it('旧表升级为工作簿，ExcelJS 进出保留多表、公式、合并、格式和冻结，三份文件一同撤销',async()=>{
+    const docs=join(vault.vaultPath,'docs')
+    writeFileSync(join(docs,'成本.sheet.json'),JSON.stringify({sheets:[
+      {id:'cost',name:'预算',columns:['A','B','C'],rows:[
+        {id:'r1',cells:{A:'项目,名称'},styles:{A:{bg:'#3370FF',bold:true}}},
+        {id:'r2',cells:{A:'22',B:'4',C:'88'},formulas:{C:'=A2*B2'},styles:{C:{numFormat:'currency'}}}
+      ],freezeCols:1,merges:[{startRow:0,startCol:0,endRow:0,endCol:1}]},
+      {id:'check',name:'复核',columns:['A'],rows:[{id:'r',cells:{A:'0012'}}]}
+    ]}))
+    await desk.initialize()
+    const file=desk.workbench().files[0]
+    expect(file.workbook?.sheetOrder).toEqual(['cost','check'])
+    const book=new Workbook()
+    await book.xlsx.readFile(join(docs,'成本.xlsx'))
+    expect(book.worksheets.map(s=>s.name)).toEqual(['预算','复核'])
+    const ws=book.worksheets[0]
+    expect(ws.getCell('B1').master.address).toBe('A1')
+    expect(ws.getCell('A1').font.bold).toBe(true)
+    expect(ws.getCell('C2').value).toMatchObject({formula:'A2*B2',result:88})
+    expect(ws.getCell('C2').numFmt).toContain('¥')
+    expect(ws.views[0]).toMatchObject({state:'frozen',xSplit:1})
+    expect(readFileSync(join(docs,'成本.csv'),'utf8')).toContain('"22","4","88"')
+    ws.getCell('A3').value='从 Excel 导入'
+    ws.getCell('A3').border={bottom:{style:'thin',color:{argb:'FF3370FF'}}}
+    const imported=await desk.importExcel('成本.xlsx',new Uint8Array(await book.xlsx.writeBuffer()),'root')
+    const copy=desk.workbench().files.find(f=>f.id===imported)!
+    const again=copy.workbook!, first=again.sheets[again.sheetOrder[0]]!
+    expect(first.cellData?.[2][0]).toMatchObject({v:'从 Excel 导入',s:{bd:{b:{s:1,cl:{rgb:'#3370FF'}}}}})
+    expect(first.cellData?.[1][2].f).toBe('=A2*B2')
+    expect(first.mergeData?.[0].endColumn).toBe(1)
+    expect(again.sheets[again.sheetOrder[1]]?.cellData?.[0][0].v).toBe('0012')
+    first.cellData![2][0].v='回写'
+    await desk.saveWork({files:[copy]})
+    desk.manage({action:'rename',id:imported,name:'审核'})
+    const paths=['sheet.json','csv','xlsx'].map(ext=>'审核.'+ext)
+    const contents=paths.map(p=>readFileSync(join(docs,p)))
+    const token=desk.manage({action:'trash',id:imported})!
+    for(const p of paths){
+      expect(existsSync(join(docs,p))).toBe(false)
+      expect(existsSync(join(vault.vaultPath,'.trash',token,p))).toBe(true)
+    }
+    desk.restore(token)
+    expect(paths.map(p=>readFileSync(join(docs,p)))).toEqual(contents)
+    await book.xlsx.readFile(join(docs,'审核.xlsx'))
+    expect(book.worksheets[0].getCell('A3').value).toBe('回写')
+    expect(contents[1].toString()).toContain('回写')
+  })
+
+  it('自动发现单独放入 docs 的标准 xlsx，首次打开保留原件',async()=>{
+    const origin=new Workbook()
+    origin.addWorksheet('清单').addRow(['书架',3,true])
+    const path=join(vault.vaultPath,'docs/清单.xlsx')
+    await origin.xlsx.writeFile(path)
+    const original=readFileSync(path)
+    await desk.initialize()
+    expect(readFileSync(path)).toEqual(original)
+    expect(desk.workbench().files[0].workbook?.name).toBe('清单')
+    expect(readFileSync(path.replace('.xlsx','.csv'),'utf8')).toContain('"书架","3","true"')
+  })
+
+  it('旧多维表升级，十类字段、视图和动态 CSV 可重开，改日期只推进一次真实提醒并保留提前量',async()=>{
+    const path=join(vault.vaultPath,'docs/跟进.bitable.json')
+    const task=desk.capture({mode:'reminder',category:'reminder',text:'明天下午三点验收，提前二十分钟提醒我'}).taskId!
+    const prior=vault.getReminder(task)!
+    writeFileSync(path,JSON.stringify({bitableRows:[{id:'legacy',title:'复核',linkedReminderId:task,keyDate:'2026-12-15',amount:23,status:'待验收'}]}))
+    await desk.initialize()
+    const f=desk.workbench().files[0], base=f.base!
+    expect(base.records[0].cells.linkedReminderId).toBe(task)
+    const extra:Base['fields']=[
+      {id:'tag',name:'标签',kind:'multiple',options:[{label:'家居',color:'#FFE8CB'}]},
+      {id:'ok',name:'完成',kind:'check'},{id:'person',name:'经手人',kind:'person'},
+      {id:'photo',name:'凭证',kind:'attachment'},{id:'fx',name:'合计',kind:'formula',formula:'[金额] * (1+1)'}
+    ]
+    base.fields.push(...extra)
+    base.views.push({...base.views[0],id:'mine',name:'我的视图',group:'status',frozen:'title',height:64,
+      hidden:['notes'],filters:[{field:'amount',op:'大于',value:'0'}],sort:{field:'keyDate',desc:true}})
+    base.active='mine'
+    Object.assign(base.records[0].cells,{tag:['家居','书房'],ok:true,person:'li',photo:['assets/a.png'],keyDate:'2027-01-22'})
+    await desk.saveWork({files:[f]})
+    const disk:Base=JSON.parse(readFileSync(path,'utf8'))
+    expect(disk).toEqual(base)
+    expect(new Set(disk.fields.map(f=>f.kind))).toEqual(new Set(Object.keys(kinds)))
+    expect(connect().workbench().files[0].base).toEqual(base)
+    const csv=readFileSync(path.replace('.bitable.json','.csv'),'utf8')
+    expect(csv).toContain('"经手人","凭证","合计"')
+    expect(csv).toContain('"家居,书房","true","li","assets/a.png","46"')
+    const updated=vault.getReminder(task)!
+    expect(updated.base_op_id).toBe(prior.latest_op_id)
+    expect(updated.latest_op_id).not.toBe(prior.latest_op_id)
+    expect(desk.workbench().todos[0]).toMatchObject({dateStr:'2027-01-22',eventTime:'15:00',remindTime:'14:40'})
+    const next=desk.workbench().files[0]
+    next.base!.records[0].cells.notes='修改备注'
+    await desk.saveWork({files:[next]})
+    expect(vault.getReminder(task)?.latest_op_id).toBe(updated.latest_op_id)
+    expect(cellValue({...extra[4],formula:'process.exit()'},base.records[0],base.fields)).toBe('#错误')
+  })
+
+  it('Markdown 原文与富块快照联动，移动后保真，外部改动使富块快照失效并拒绝覆盖',async()=>{
+    const source='#### 小节\r\n\r\n:::details 复核\r\n第一行\r\n第二行\r\n:::\r\n\r\n> [!TIP] ✅\r\n> 记得\r\n\r\n![图](../assets/a.png)\r\n'
+    const doc=desk.createDoc('协作')
+    const file=desk.workbench().files.find(f=>f.path===doc)!
+    const parts=parseMarkdownToBlocks(source).map(b=>b.original!.leading+b.original!.raw+b.original!.separator)
+    expect(parts.join('')).toBe(source)
+    file.markdownContent=source
+    file.rich={parts,blocks:parts.map((text,i)=>({id:String(i),type:'paragraph',content:text}))}
+    await desk.saveWork({files:[file]})
+    desk.manage({action:'rename',id:file.id,name:'校对'})
+    const loaded=connect().workbench().files[0]
+    expect(loaded.rich).toEqual(file.rich)
+    expect(loaded.markdownContent).toBe(source)
+    const path=join(vault.vaultPath,'docs/校对.md')
+    writeFileSync(path,source+'外部修改')
+    await expect(desk.saveWork({files:[{...loaded,markdownContent:'本地草稿'}]})).rejects.toThrow('磁盘文件已修改')
+    expect(desk.workbench().files[0].rich).toBeUndefined()
+    expect(readFileSync(path,'utf8')).toBe(source+'外部修改')
   })
 })

@@ -20,8 +20,23 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 function bindResources(root: string) {
-  session.defaultSession.setPermissionRequestHandler((_web, _permission, respond) => respond(false))
-  session.defaultSession.setPermissionCheckHandler(() => false)
+  // Univer uses the async HTML clipboard. Grant only the keyboard operation
+  // that was just requested in the foreground workbench, never in capture.
+  let clipboardGrant = '', until = 0
+  app.on('web-contents-created', (_, web) => {
+    web.on('before-input-event', (_, input) => {
+      if (web !== main?.webContents || input.type !== 'keyDown') return
+      const key = input.key.toLowerCase()
+      clipboardGrant = input.control && !input.alt && ['v', 'c', 'x'].includes(key)
+        ? key === 'v' ? 'clipboard-read' : 'clipboard-sanitized-write' : ''
+      until = Date.now() + 1000
+    })
+  })
+  const granted = (web: Electron.WebContents | null, permission: string) =>
+    permission === clipboardGrant && Date.now() < until && web === main?.webContents &&
+    web.isFocused() && web.getURL() === origin + 'index.html'
+  session.defaultSession.setPermissionRequestHandler((web, permission, respond) => respond(granted(web, permission)))
+  session.defaultSession.setPermissionCheckHandler(granted)
   protocol.handle('assistant-ui', req => {
     const url = new URL(req.url)
     if (url.host !== 'desk' || !/^\/(index\.html|capture\.html|assets\/[\w.+~-]+\.(js|css|woff2?|ttf|svg|png|webp|ico))$/.test(url.pathname)) {
@@ -115,7 +130,7 @@ async function start() {
     },
     status: () => ({ lan: lanStatus, url: keys.config.url, username: keys.config.username, shortcuts: failed }),
   })
-  actions.initialize()
+  await actions.initialize()
   for (const action of new Set([...mainActions, ...quickActions])) {
     ipcMain.handle('desk:' + action, async (event, ...args: unknown[]) => {
       const sender = event.sender === quick.webContents ? 'quick' : event.sender === main?.webContents ? 'main' : null

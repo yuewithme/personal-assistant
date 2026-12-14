@@ -1,0 +1,14 @@
+.suite {
+  --blue:#3370FF; --ink:#1F2329; --muted:#646A73; --bar:#F5F6F7; --grid:#DEE0E3;
+  position:relative; display:flex; flex-direction:column; height:100%; min-width:0;
+  background:white; color:var(--ink); font:14px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif;
+  accent-color:var(--blue);
+}
+.suite button:not(:disabled),.suite label:has(input[type=file]) {cursor:pointer}
+.sheet-host {flex:1; min-height:0; position:relative; overflow:hidden}
+.sheet-host [data-u-comp="ribbon-toolbar"] {height:40px;background:var(--bar);color:var(--ink)}
+.sheet-host [data-u-comp="ribbon-header-menu"] {color:var(--muted)}
+.sheet-host [data-u-comp="formula-bar"] {border-color:var(--grid)}
+.sheet-status {display:flex;justify-content:space-between;align-items:center;padding:0 16px;height:30px;
+  font-size:12px;white-space:pre;color:var(--muted);border-top:1px solid var(--grid);background:var(--bar)}
+.sheet-status label {display:flex;gap:5px;align-items:center;color:var(--blue)}

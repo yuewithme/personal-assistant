@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from 'node:fs'
 import { join, posix } from 'node:path'
 import { atomic, Documents, hash, localPath } from './files'
+import { cellValue, upgradeBase, type Base } from '../bitable'
+import { fromExcel, sheetRows, toExcel, upgradeWorkbook } from './excel'
 import type { FileCommand } from '../shared'
 import type { WorkspaceFile, WorkspaceFolder } from '../ui/types/assistant'
 
@@ -15,11 +17,12 @@ const nameOf = (name:string) => {
   if (!name?.trim() || name.includes('/')) throw new Error('请填写有效名称')
   return name.trim()
 }
-function csv(file: WorkspaceFile) {
-  const sheet = file.sheets?.[0]
-  const fields = ['title','vendorOrPlace','status','amount','keyDate','linkedReminderTitle','linkedDocTitle','evidenceNote','notes'] as const
-  const rows = sheet ? sheet.rows.map(r=>sheet.columns.map(k=>r.formulas?.[k] ?? r.cells[k] ?? '')) :
-    [['名称','商家或地点','状态','金额','日期','提醒','文档','证据','备注'], ...(file.bitableRows??[]).map(r=>fields.map(k=>r[k]??''))]
+const excelPath=(path:string)=>path.replace(/\.sheet\.json$/i,'.xlsx')
+const blocksPath=(path:string)=>posix.dirname(path)+'/.'+posix.basename(path)+'.blocks.json'
+const companions=(path:string)=>/\.md$/i.test(path)?[blocksPath(path)]:[csvPath(path),excelPath(path)].filter(p=>p!==path)
+function csv(file: Pick<WorkspaceFile,'workbook'|'base'>) {
+  const rows=file.workbook?sheetRows(file.workbook):[file.base!.fields.map(f=>f.name),
+    ...file.base!.records.map(row=>file.base!.fields.map(f=>cellValue(f,row,file.base!.fields)))]
   return '\ufeff'+rows.map(row=>row.map(c=>'"'+String(c).replaceAll('"','""')+'"').join(',')).join('\r\n')+'\r\n'
 }
 
@@ -93,18 +96,69 @@ export class Catalog {
         if (/\.md$/i.test(path)) this.docs.refresh(path)
       }
       const kind = /\.md$/i.test(path)?'md':/\.sheet\.json$/i.test(path)?'xlsx':'bitable'
-      const data = kind==='md'?{markdownContent:loaded.body}:JSON.parse(loaded.body)
+      const raw=kind==='md'?null:JSON.parse(loaded.body)
+      const data:Partial<WorkspaceFile> = kind==='md'?{markdownContent:loaded.body}:kind==='xlsx'?
+        Array.isArray(raw.sheets)?{sheets:raw.sheets,workbook:upgradeWorkbook(name,raw.sheets)}:{workbook:raw}:
+        raw.bitableRows?{bitableRows:raw.bitableRows,base:upgradeBase(raw.bitableRows)}:{base:raw}
+      if(kind==='md'&&existsSync(this.absolute(blocksPath(path)))){
+        try {
+          const {version,rich}=JSON.parse(readFileSync(this.absolute(blocksPath(path)),'utf8'))
+          if(version===loaded.version&&rich.blocks.length===rich.parts.length&&rich.parts.join('')===loaded.body)data.rich=rich
+        } catch { /* The Markdown file is authoritative. */ }
+      }
       files.push({...data, name, id:e.id, path, kind, version:loaded.version, folderId,
         folderName:dir==='docs'?'资料根目录':dir.slice(5),projectId:e.projectId,starred:!!e.starred, updatedAt:st.mtime.toLocaleString('zh-CN')})
     }
     return {folders,files}
   }
+  async importExcel(name:string, data:Uint8Array, folderId='root',projectId?:string) {
+    if(!/\.xlsx$/i.test(name)||!(data instanceof Uint8Array))throw new Error('请选择本地 .xlsx 工作簿')
+    const workbook=await fromExcel(name,data)
+    const f:WorkspaceFile={name,id:randomUUID(),folderId,folderName:'',kind:'xlsx',starred:false,updatedAt:'',workbook,projectId}
+    const stem=nameOf(name).slice(0,-5)
+    for(let i=1;;i++){
+      const path=this.folder(folderId)+'/'+f.name.slice(0,-5)+ext.xlsx
+      if([path,...companions(path)].every(p=>!existsSync(this.absolute(p))))break
+      f.name=stem+' ('+i+').xlsx'
+    }
+    this.save(f,Buffer.from(data))
+    return f.id
+  }
+  async upgrade(demo?:Record<string,string>) {
+    const discover=async(dir:string)=>{
+      for(const child of readdirSync(join(this.root,dir),{withFileTypes:true})){
+        if(child.isSymbolicLink())continue
+        const path=dir+'/'+child.name
+        if(child.isDirectory()){await discover(path);continue}
+        if(!child.isFile()||!(/\.xlsx$/i.test(path))||child.name.startsWith('~$'))continue
+        const target=path.slice(0,-5)+ext.xlsx
+        if(existsSync(this.absolute(target))||existsSync(this.absolute(csvPath(target))))continue
+        const data=readFileSync(this.absolute(path))
+        const workbook=await fromExcel(child.name,data).catch(()=>null)
+        if(!workbook)continue
+        atomic(this.absolute(target),JSON.stringify(workbook,null,2))
+        atomic(this.absolute(csvPath(target)),csv({workbook}))
+      }
+    }
+    await discover('docs')
+    for(const f of this.read().files){
+      if(!f.sheets&&!f.bitableRows)continue
+      const old=f.version
+      const version=this.save(f,await this.prepare(f))
+      if(demo&&demo[f.id]===old)demo[f.id]=version
+    }
+  }
+  async prepare(f:WorkspaceFile){
+    if(f.kind!=='xlsx')return
+    f.workbook??=upgradeWorkbook(f.name,f.sheets)
+    return toExcel(f.workbook)
+  }
   private free(path:string, folder=false) {
-    if (existsSync(this.absolute(path)) || (!folder && csvPath(path)!==path && existsSync(this.absolute(csvPath(path))))) {
+    if (existsSync(this.absolute(path)) || (!folder && companions(path).some(p=>existsSync(this.absolute(p))))) {
       throw new Error('同名文件或目录已存在')
     }
   }
-  save(f:WorkspaceFile) {
+  save(f:WorkspaceFile,excel?:Buffer,link?:(before:Base,after:Base)=>()=>void) {
     const old=[...this.entries.values()].find(e=>e.id===f.id)
     if(!old && f.version) throw new Error("磁盘文件已移走，草稿仍保留在本机窗口")
     const extension=Object.hasOwn(ext,f.kind)?ext[f.kind]:null
@@ -113,17 +167,31 @@ export class Catalog {
     const full=this.absolute(path)
     if (!old) this.free(path)
     else if (!path.toLowerCase().endsWith(extension) || f.version!==hash(readFileSync(full,'utf8'))) throw new Error('磁盘文件已修改，请先对照版本')
-    const prior=old&&f.kind!=='md'?JSON.parse(readFileSync(full,'utf8')):{}
-    const body=f.kind==='md'?f.markdownContent??'':JSON.stringify(f.kind==='xlsx'?{...prior,sheets:f.sheets}:{...prior,bitableRows:f.bitableRows},null,2)
+    if(f.kind==='bitable')f.base??=upgradeBase(f.bitableRows)
+    const body=f.kind==='md'?f.markdownContent??'':JSON.stringify(f.kind==='xlsx'?f.workbook:f.base,null,2)
     if (!old || hash(body)!==f.version) {
+      const before=old&&f.kind==='bitable'?JSON.parse(readFileSync(full,'utf8')):null
+      const update=before?.records&&link?.(before,f.base!)
+      if(f.kind==='xlsx'){
+        if(!excel)throw new Error('工作簿未生成')
+        atomic(this.absolute(excelPath(path)),excel)
+      }
+      if(f.kind!=='md')atomic(this.absolute(csvPath(path)),csv(f))
       atomic(full,body)
       if (f.kind==='md') this.docs.refresh(path)
-      else atomic(this.absolute(csvPath(path)),csv(f))
+      if(update)update()
       this.cache.delete(path)
     }
+    if(f.kind==='md'&&f.rich)atomic(this.absolute(blocksPath(path)),JSON.stringify({version:hash(body),rich:f.rich}))
     this.entries.set(path,{id:f.id,path,folder:false,starred:f.starred,projectId:f.projectId})
     this.persist()
     return hash(body)
+  }
+  private copyCompanions(from:string,to:string){
+    companions(from).forEach((path,i)=>{
+      const src=this.absolute(path)
+      if(existsSync(src))atomic(this.absolute(companions(to)[i]),readFileSync(src))
+    })
   }
   expand(folder:WorkspaceFolder) {
     if (folder.id==='root') {this.expanded=folder.expanded;return}
@@ -131,8 +199,7 @@ export class Catalog {
     this.persist()
   }
   private move(from:string,to:string, selected:Entry[], trash?:string, restoring=false) {
-    const table=!selected[0].folder && csvPath(from)!==from
-    const pairs = [[from,to],...(table?[[csvPath(from),csvPath(to)]]:[])]
+    const pairs = [[from,to],...(!selected[0].folder?companions(from).map((p,i)=>[p,companions(to)[i]]):[])]
     const moved: string[][]=[]
     try {
       for (const [a,b] of pairs) {
@@ -190,7 +257,7 @@ export class Catalog {
         else {
           atomic(this.absolute(path),readFileSync(this.absolute(e.path)))
           if(/\.md$/i.test(path))this.docs.refresh(path)
-          else if(existsSync(this.absolute(csvPath(e.path))))atomic(this.absolute(csvPath(path)),readFileSync(this.absolute(csvPath(e.path))))
+          this.copyCompanions(e.path,path)
         }
         this.entries.set(path,{...e,path,id:randomUUID(),starred:false})
       }
@@ -206,7 +273,7 @@ export class Catalog {
       this.free(dest)
       atomic(this.absolute(dest),readFileSync(this.absolute(from)))
       if(f.kind==='md') this.docs.refresh(dest)
-      else atomic(this.absolute(csvPath(dest)),csv(f))
+      this.copyCompanions(from,dest)
       this.entries.set(dest,{id:randomUUID(),projectId:entry.projectId,path:dest,folder:false})
       this.persist()
       return

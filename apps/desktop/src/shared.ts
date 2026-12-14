@@ -33,7 +33,7 @@ export type DocumentData = Awaited<ReturnType<Bridge['openDoc']>>
 export const quickActions = ['preview', 'capture', 'reassign', 'dismiss'] as const satisfies readonly (keyof Actions)[]
 export const mainActions = ['overview', 'preview', 'capture', 'reassign', 'quick', 'complete', 'chooseTime',
   'search', 'openDoc', 'saveDoc', 'createDoc', 'openProject', 'favorite', 'appendRecord',
-  'health', 'pair', 'revoke', 'mail', 'sync', 'workbench', 'saveWork', 'manage', 'restore', 'reschedule', 'attach', 'clearDemo', 'removeItem', 'editTask', 'copyBaseline','locateAsset'] as const satisfies readonly (keyof Actions)[]
+  'health', 'pair', 'revoke', 'mail', 'sync', 'workbench', 'saveWork', 'manage', 'restore', 'reschedule', 'attach', 'clearDemo', 'removeItem', 'editTask', 'copyBaseline','locateAsset','importExcel'] as const satisfies readonly (keyof Actions)[]
 
 declare global {
   interface Window { assistant: Bridge }

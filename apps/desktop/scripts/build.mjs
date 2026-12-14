@@ -32,7 +32,7 @@ const cache = download('WiseLibs/better-sqlite3', '12.11.1', 'better-sqlite3-v12
 execFileSync('tar.exe', ['-xf', cache, '-C', 'dist', '--strip-components', '2', 'build/Release/better_sqlite3.node'],
   { windowsHide: true })
 
-const common = { bundle: true, platform: 'node', target: 'node22', format: 'cjs', external: ['electron', 'koffi'] }
+const common = { bundle: true, platform: 'node', target: 'node22', format: 'cjs', external: ['electron', 'koffi', 'exceljs'] }
 await build({
   ...common, entryPoints: ['src/main/index.ts'], outfile: 'dist/main.cjs',
   plugins: [{

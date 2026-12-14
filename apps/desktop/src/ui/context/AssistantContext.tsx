@@ -4,7 +4,6 @@ import {
   createNextProjectStep,
 } from '../services/assistantService';
 import {
-  BitableRow,
   BriefEvidenceItem,
   CommitmentItem,
   ContractRadarItem,
@@ -16,7 +15,6 @@ import {
   PersonProfile,
   PhoneStreamItem,
   ProjectStep,
-  SpreadsheetSheet,
   StepOwnerMode,
   StreamSourceType,
   TodoItem,
@@ -141,16 +139,9 @@ interface AssistantContextValue {
   deleteProjectBlocker: (projectId: string, idx: number) => void;
   pauseProjectNextStep: (projectId: string, resultNote: string) => void;
   completeProject: (projectId: string) => void;
-  saveDocumentMarkdown: (fileId: string, content: string) => void;
+  saveDocumentMarkdown: (fileId: string, content: string, rich?:WorkspaceFile['rich']) => void;
   createAnchoredTodoFromDoc: (fileId: string, quote: string) => void;
-  updateBitableRow: (fileId: string, row: BitableRow, dateChanged?: boolean) => void;
-  addBitableRow: (fileId: string, row: Omit<BitableRow, 'id'>) => void;
-  deleteBitableRow: (fileId: string, rowId: string) => void;
-  updateSpreadsheetCell: (fileId: string, sheetId: string, rowId: string, colKey: string, value: string) => void;
-  saveSpreadsheetSheets: (fileId: string, sheets: SpreadsheetSheet[]) => void;
-  addSpreadsheetRow: (fileId: string, sheetId: string) => void;
-  deleteSpreadsheetRow: (fileId: string, sheetId: string, rowId: string) => void;
-  addSpreadsheetSheet: (fileId: string, name: string) => void;
+  saveTable(id:string, data:Pick<WorkspaceFile,'base'|'workbook'>):void;
   createWorkspaceItem: (params: {
     kind: FileKind | 'project' | 'folder';
     name: string;
@@ -577,11 +568,11 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
   );
 
   const saveDocumentMarkdown = useCallback(
-    (fileId: string, content: string) => {
+    (fileId: string, content: string, rich?:WorkspaceFile['rich']) => {
       setState((prev) => ({
         ...prev,
         files: prev.files.map((f) =>
-          f.id === fileId ? { ...f, markdownContent: content, updatedAt: '刚刚' } : f
+          f.id === fileId ? { ...f, markdownContent: content, rich, updatedAt: '刚刚' } : f
         ),
       }));
     },
@@ -590,95 +581,16 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
 
 
   const setDocumentVersion=(id:string,disk:boolean)=>{
-    setState(s=>({...s,files:s.files.map(f=>f.id!==id?f:{...f,markdownContent:disk?f.externalDiskContent:f.markdownContent,externalDiskContent:undefined})}))
+    setState(s=>({...s,files:s.files.map(f=>f.id!==id?f:{...f,markdownContent:disk?f.externalDiskContent:f.markdownContent,rich:disk?undefined:f.rich,externalDiskContent:undefined})}))
     void flush()
   }
   const createAnchoredTodoFromDoc=(fileId:string,quote:string)=>{
     const f=state.files.find(f=>f.id===fileId)
     void checked(quote,text=>void intake({mode:'reminder',category:'reminder',text,fromDoc:f?.path}))
   }
-  const updateBitableRow = useCallback(
-    (fileId: string, row: BitableRow, dateChanged?: boolean) => {
-      setState((prev) => ({
-        ...prev,
-        files: prev.files.map((f) =>
-          f.id === fileId
-            ? {
-                ...f,
-                updatedAt: '刚刚',
-                bitableRows: (f.bitableRows || []).map((r) => (r.id === row.id ? row : r)),
-              }
-            : f
-        ),
-      }))
-      const t=live.current.todos.find(t=>t.id===row.linkedReminderId)
-      if(dateChanged && t?.eventTime && row.keyDate) void shift(t,row.keyDate)
-    },[state])
-  const addBitableRow = useCallback(
-    (fileId: string, row: Omit<BitableRow, 'id'>) => {
-      setState((prev) => ({
-        ...prev,
-        files: prev.files.map((f) =>
-          f.id === fileId
-            ? {
-                ...f,
-                updatedAt: '刚刚',
-                bitableRows: [{ ...row, id: `bt-${Date.now()}` }, ...(f.bitableRows || [])],
-              }
-            : f
-        ),
-      }));
-      showToast('已新增一条台账记录');
-    },
-    [showToast]
-  );
-
-  const updateSpreadsheetCell = useCallback(
-    (fileId: string, sheetId: string, rowId: string, colKey: string, value: string) => {
-      setState((prev) => ({
-        ...prev,
-        files: prev.files.map((f) => {
-          if (f.id !== fileId || !f.sheets) return f;
-          return {
-            ...f,
-            updatedAt: '刚刚',
-            sheets: f.sheets.map((sh) => {
-              if (sh.id !== sheetId) return sh;
-              return {
-                ...sh,
-                rows: sh.rows.map((r) => {
-                  if (r.id !== rowId) return r;
-                  const nextCells = { ...r.cells, [colKey]: value };
-                  // Recalculate simple formula E = C - D on decoration sheet
-                  if (r.formulas?.E === '=C2-D2' || r.formulas?.E?.includes('-D')) {
-                    const cNum = parseFloat(nextCells.C || '0');
-                    const dNum = parseFloat(nextCells.D || '0');
-                    if (!Number.isNaN(cNum) && !Number.isNaN(dNum)) {
-                      nextCells.E = String(Math.max(0, cNum - dNum));
-                    }
-                  }
-                  return { ...r, cells: nextCells };
-                }),
-              };
-            }),
-          };
-        }),
-      }));
-    },
-    []
-  );
-
-  const saveSpreadsheetSheets = useCallback(
-    (fileId: string, sheets: SpreadsheetSheet[]) => {
-      setState((prev) => ({
-        ...prev,
-        files: prev.files.map((f) =>
-          f.id === fileId ? { ...f, updatedAt: '刚刚', sheets } : f
-        ),
-      }));
-    },
-    []
-  );
+  const saveTable = useCallback<AssistantContextValue['saveTable']>((id,data)=>{
+    setState(s=>({...s,files:s.files.map(f=>f.id===id?{...f,...data,updatedAt:'刚刚'}:f)}))
+  },[setState])
 
   const createWorkspaceItem = useCallback(
     (params: { kind: FileKind | 'project' | 'folder'; name: string; folderId?: string }) => {
@@ -748,8 +660,6 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
             params.kind === 'md'
               ? `# ${trimmed}\n\n:::callout\n在这里补充要点。\n:::\n\n## 要点记录\n\n- 在此开始记录…\n`
               : undefined,
-          bitableRows:params.kind==='bitable'?[]:undefined,
-          sheets:params.kind==='xlsx'?[{id:'sheet-1',name:'工作表 1',columns:'ABCDEFGH'.split(''),rows:Array.from({length:20},(_,i)=>({id:'row-'+i,cells:{}}))}]:undefined,
         }
         return {...prev,files:[newFile,...prev.files]}
       })
@@ -937,114 +847,6 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
         ),
       }));
       showToast('已消除该阻塞点');
-    },
-    [showToast]
-  );
-
-  const deleteBitableRow = useCallback(
-    (fileId: string, rowId: string) => {
-      setState((prev) => ({
-        ...prev,
-        files: prev.files.map((f) =>
-          f.id === fileId && f.bitableRows
-            ? { ...f, updatedAt: '刚刚', bitableRows: f.bitableRows.filter((r) => r.id !== rowId) }
-            : f
-        ),
-      }));
-      showToast('已删除该条多维表格记录');
-    },
-    [showToast]
-  );
-
-  const addSpreadsheetRow = useCallback(
-    (fileId: string, sheetId: string) => {
-      setState((prev) => ({
-        ...prev,
-        files: prev.files.map((f) => {
-          if (f.id !== fileId || !f.sheets) return f;
-          return {
-            ...f,
-            updatedAt: '刚刚',
-            sheets: f.sheets.map((sh) => {
-              if (sh.id !== sheetId) return sh;
-              return {
-                ...sh,
-                rows: [
-                  ...sh.rows,
-                  {
-                    id: `row-${Date.now()}`,
-                    cells: { A: '新增条目', B: '', C: '0', D: '0', E: '0', F: '' },
-                  },
-                ],
-              };
-            }),
-          };
-        }),
-      }));
-      showToast('已在当前工作表末尾新增一行');
-    },
-    [showToast]
-  );
-
-  const deleteSpreadsheetRow = useCallback(
-    (fileId: string, sheetId: string, rowId: string) => {
-      setState((prev) => ({
-        ...prev,
-        files: prev.files.map((f) => {
-          if (f.id !== fileId || !f.sheets) return f;
-          return {
-            ...f,
-            updatedAt: '刚刚',
-            sheets: f.sheets.map((sh) =>
-              sh.id === sheetId
-                ? { ...sh, rows: sh.rows.filter((r) => r.id !== rowId) }
-                : sh
-            ),
-          };
-        }),
-      }));
-      showToast('已删除该行数据');
-    },
-    [showToast]
-  );
-
-  const addSpreadsheetSheet = useCallback(
-    (fileId: string, name: string) => {
-      const clean = name.trim();
-      if (!clean) return;
-      setState((prev) => ({
-        ...prev,
-        files: prev.files.map((f) => {
-          if (f.id !== fileId || !f.sheets) return f;
-          const templateCols = f.sheets[0]?.columns ?? [
-            'A 事项',
-            'B 分类',
-            'C 预算',
-            'D 已付',
-            'E 待付',
-            'F 备注',
-          ];
-          return {
-            ...f,
-            updatedAt: '刚刚',
-            sheets: [
-              ...f.sheets,
-              {
-                id: `sheet-${Date.now()}`,
-                name: clean,
-                columns: templateCols,
-                rows: [
-                  {
-                    id: `row-${Date.now()}`,
-                    cells: { A: '示例行', B: '', C: '0', D: '0', E: '0', F: '' },
-                  },
-                ],
-              },
-            ],
-          };
-        }),
-      }));
-      showToast(`已新建工作表「${clean}」`);
     },
     [showToast]
   );
@@ -1330,14 +1132,7 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
         completeProject,
         saveDocumentMarkdown,
         createAnchoredTodoFromDoc,
-        updateBitableRow,
-        addBitableRow,
-        deleteBitableRow,
-        updateSpreadsheetCell,
-        saveSpreadsheetSheets,
-        addSpreadsheetRow,
-        deleteSpreadsheetRow,
-        addSpreadsheetSheet,
+        saveTable,
         createWorkspaceItem,
         addPerson,
         updatePerson,

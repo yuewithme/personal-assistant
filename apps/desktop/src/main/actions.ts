@@ -134,12 +134,19 @@ export function createActions(vault: PersonalAssistantVault, engine: SyncEngine,
       const {tasks,records,paired}=overview(true)
       return work.snapshot(tasks,records,paired)
     },
-    saveWork(change:WorkChange,undo?:WorkChange) {
-      const versions=work.save(change)
+    async importExcel(name:string,data:Uint8Array,folderId:string,projectId?:string){
+      const id=await work.catalog.importExcel(name,data,folderId,projectId)
+      host.changed()
+      return id
+    },
+    async saveWork(change:WorkChange,undo?:WorkChange) {
+      const books=change.files?.some(f=>f.kind==='xlsx')?await work.prepare(change):undefined
+      const previous=undo?.files?.some(f=>f.kind==='xlsx')?await work.prepare(undo):undefined
+      const versions=work.save(change,books)
       const token=undo && work.recycle(dir=>{
         for(const f of undo.files??[]) f.version=versions[f.id]
         atomic(join(vault.vaultPath,dir,'previous.json'),JSON.stringify(undo,null,2))
-        return ()=>{work.save(undo)}
+        return ()=>{work.save(undo,previous)}
       })
       return {versions,token}
     },
