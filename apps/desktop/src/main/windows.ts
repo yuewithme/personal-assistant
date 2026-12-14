@@ -1,4 +1,4 @@
-import { BrowserWindow, nativeImage, screen } from 'electron'
+import { BrowserWindow, nativeImage } from 'electron'
 import { join } from 'node:path'
 import koffi from 'koffi'
 
@@ -6,14 +6,6 @@ const user = koffi.load('user32.dll')
 const foreground = user.func('uintptr_t __stdcall GetForegroundWindow()')
 const activate = user.func('int __stdcall SetForegroundWindow(uintptr_t hwnd)')
 const valid = user.func('int __stdcall IsWindow(uintptr_t hwnd)')
-const displaySizes = user.func('long __stdcall GetDisplayConfigBufferSizes(uint32_t flags, _Out_ uint32_t *paths, _Out_ uint32_t *modes)')
-
-export function projecting() {
-  // Cloned monitors can share one logical Electron display but occupy two physical display paths.
-  const paths = [0], modes = [0]
-  return screen.getAllDisplays().length > 1 || (displaySizes(2, paths, modes) === 0 && paths[0] > 1)
-}
-
 export function previousWindow() {
   const local = BrowserWindow.getFocusedWindow()
   const hwnd = foreground()

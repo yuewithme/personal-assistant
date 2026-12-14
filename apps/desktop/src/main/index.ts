@@ -1,14 +1,14 @@
 import { mkdirSync, realpathSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, protocol, screen, session, Tray } from 'electron'
+import { app, clipboard, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, protocol, screen, session, shell, Tray } from 'electron'
 import { watch } from 'chokidar'
 import { LanDirectTransport, PersonalAssistantVault, SyncEngine, WebDavEncryptedMailboxTransport } from '@assistant/core'
 import { mainActions, quickActions, shortcuts, type Mode, type Notice } from '../shared'
 import { allowed, createActions } from './actions'
 import { Documents, safePath } from './files'
 import { credentials } from './credentials'
-import { makeWindow, previousWindow, projecting, trayIcon } from './windows'
+import { makeWindow, previousWindow, trayIcon } from './windows'
 
 const origin = 'assistant-ui://desk/'
 let main: BrowserWindow | undefined
@@ -24,7 +24,7 @@ function bindResources(root: string) {
   session.defaultSession.setPermissionCheckHandler(() => false)
   protocol.handle('assistant-ui', req => {
     const url = new URL(req.url)
-    if (url.host !== 'desk' || !/^\/(index\.html|capture\.html|assets\/[\w.-]+\.(js|css|woff2?|ttf|svg|png))$/.test(url.pathname)) {
+    if (url.host !== 'desk' || !/^\/(index\.html|capture\.html|assets\/[\w.+~-]+\.(js|css|woff2?|ttf|svg|png|webp|ico))$/.test(url.pathname)) {
       return new Response(null, { status: 404 })
     }
     return net.fetch(pathToFileURL(join(__dirname, 'ui', url.pathname)).href)
@@ -56,7 +56,6 @@ async function start() {
   const lan = new LanDirectTransport(engine)
   let mailbox = new WebDavEncryptedMailboxTransport(engine, keys.config)
   let lanStatus = '正在启动'
-  let locked = projecting()
   let restore: (() => void) | undefined
   let timer: NodeJS.Timeout | undefined
   let ready = false
@@ -73,15 +72,6 @@ async function start() {
     quick.hide()
     restore = undefined
   }
-  function privacy(value?: boolean) {
-    if (typeof value === 'boolean') {
-      locked = value
-      if (locked) dismiss()
-      send(main, { type: 'lock', locked })
-      send(quick, { type: 'lock', locked })
-    }
-    return locked
-  }
   function showMain() {
     if (!main) {
       const win = main = makeWindow(false)
@@ -96,7 +86,6 @@ async function start() {
   }
   function wake(mode: Mode) {
     const start = Date.now()
-    if (locked) return showMain()
     if (!ready) return
     clearTimeout(timer)
     if (!quick.isFocused()) restore = previousWindow()
@@ -117,7 +106,7 @@ async function start() {
     } finally { syncing = false }
   }
   const actions = createActions(vault, engine, docs, {
-    changed, quick: wake, dismiss, privacy, sync,
+    changed, copy: text=>clipboard.writeText(text), quick: wake, dismiss, locate: file => shell.showItemInFolder(file), sync,
     async pair() { return (await lan.createPairingCode()).svg },
     mail(config) {
       keys.save(config)
@@ -126,16 +115,18 @@ async function start() {
     },
     status: () => ({ lan: lanStatus, url: keys.config.url, username: keys.config.username, shortcuts: failed }),
   })
+  actions.initialize()
   for (const action of new Set([...mainActions, ...quickActions])) {
     ipcMain.handle('desk:' + action, async (event, ...args: unknown[]) => {
       const sender = event.sender === quick.webContents ? 'quick' : event.sender === main?.webContents ? 'main' : null
       const expected = origin + (sender === 'quick' ? 'capture.html' : 'index.html')
       if (!sender || !allowed(sender, action, event.senderFrame === event.sender.mainFrame) ||
           event.senderFrame?.url !== expected) throw new Error('无权限')
-      if (locked && !['privacy', 'overview', 'dismiss'].includes(action)) throw new Error('防窥锁已开启')
       const result = await Reflect.apply(actions[action], null, args)
       if (sender === 'quick' && action === 'capture') {
         dismiss()
+        const data=args[0] as import('../shared').Capture
+        if(data.category==='ledger')send(main,{type:'posted',text:data.text,id:result.recordId})
         if (result.until && result.target) {
           quick.setSize(620, 70)
           send(quick, { type: 'receipt', ...result, all: actions.targets() })
@@ -147,9 +138,6 @@ async function start() {
       return result
     })
   }
-  const autoLock = () => privacy(true)
-  screen.on('display-added', autoLock).on('display-removed', autoLock).on('display-metrics-changed', autoLock)
-  quick.hookWindowMessage(0x007e, autoLock) // WM_DISPLAYCHANGE includes Win+P clone changes.
   quick.on('close', e => { if (!quitting) { e.preventDefault(); dismiss() } })
   await quick.loadURL(origin + 'capture.html')
   ready = true
@@ -170,8 +158,9 @@ async function start() {
     { ignoreInitial: true, followSymlinks: false, awaitWriteFinish: { stabilityThreshold: 160, pollInterval: 50 } })
   watcher.on('all', (_, file) => {
     const path = relative(root, file).split(sep).join('/')
+    if(path==='operations.jsonl' && vault.db.open)actions.reconcile()
     if (path.startsWith('docs/')) {
-      if (!/\.md$/i.test(path)) return
+      if (!/\.md$/i.test(path)) { if (!path.endsWith('.tmp')) changed(); return }
       try { docs.refresh(path) } catch { return }
       send(main, { type: 'file', path })
     }

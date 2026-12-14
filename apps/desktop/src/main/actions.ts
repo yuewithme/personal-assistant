@@ -1,21 +1,24 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { join, posix } from 'node:path'
-import { parseChineseTime, scheduleState, type PersonalAssistantVault, type Reminder,
+import { scheduleState, wallTimeToMs, type PersonalAssistantVault, type Reminder,
   type SyncEngine, type VaultRecord, type SyncEnvelope } from '@assistant/core'
-import { mainActions, quickActions, targetKey, type Capture, type Fork, type Item, type MailConfig,
+import { classify, mainActions, quickActions, type FileCommand, targetKey, type Capture, type Fork, type Item, type MailConfig,
   type Mode, type Target, type Task } from '../shared'
-import { atomic, documentList, Documents, safePath } from './files'
+import { Workbench,parse } from './workbench'
+import { buildDesensitizedBaselineMarkdown, type WorkChange } from '../ui/services/assistantService'
+import { atomic, documentList, Documents, safePath, localPath } from './files'
 
 type Device = {
   device_id: string, device_name: string, status: string, last_seen_at_ms: number, permissions_health_json: string
 }
 type LinkState = { favorites: Target[], recent: Target[], documents: Record<string, string[]> }
 type Host = {
+  locate?(file: string): void
+  copy?(text:string):void
   changed(): void
   quick(mode: Mode): void
   dismiss(): void
-  privacy(value?: boolean): boolean
   pair(): Promise<string>
   mail(config: MailConfig): void
   sync(): Promise<void>
@@ -67,9 +70,17 @@ export function createActions(vault: PersonalAssistantVault, engine: SyncEngine,
   const views = new Map<string, { target: Target, at: number }>()
   const receipts = new Map<string, number>()
   const persist = () => atomic(preferences, JSON.stringify(links, null, 2))
+  const work=new Workbench(vault,docs,(from,to)=>{
+    for(const paths of Object.values(links.documents)) {
+      const i=paths.indexOf(from)
+      if(i>=0) paths[i]=to
+    }
+    for(const list of [links.favorites,links.recent]) for(const t of list) if(t.kind==='doc' && t.id===from) t.id=to
+    persist()
+  })
   const devices = () => db.prepare<[], Device>("SELECT * FROM paired_devices WHERE platform='ANDROID'").all()
   const projects = () => db.prepare<[], { project_uid: string, name: string }>('SELECT project_uid,name FROM projects ORDER BY name').all()
-    .map(p => ({ kind: 'project' as const, id: p.project_uid, name: p.name }))
+    .filter(p=>!work.prefs.hidden.includes(p.project_uid)).map(p => ({ kind: 'project' as const, id: p.project_uid, name: p.name }))
   const documents = () => documentList(vault.vaultPath).map(id => ({ kind: 'doc' as const, id, name: posix.basename(id, '.md') }))
   const targets = (): Target[] => [...projects(), ...documents()]
   const validate = (target: Target) => {
@@ -88,23 +99,19 @@ export function createActions(vault: PersonalAssistantVault, engine: SyncEngine,
     return record
   }
   const relatedRecords = (path: string) => Object.entries(links.documents).filter(([, list]) => list.includes(path)).map(([id]) => id)
-  const privateDocument = (path: string) => relatedRecords(path).some(id => getRecord(id).privacy_scope !== 'NORMAL')
   const preview = (text: string) => {
     if (typeof text !== 'string' || text.length > 10000) throw new Error('输入内容过长')
-    return parseChineseTime(text, { timeZoneId: Intl.DateTimeFormat().resolvedOptions().timeZone })
+    return parse(text)
   }
-  return {
-    candidates: () => currentTargets(views), targets,
-    overview() {
-      if (host.privacy()) return { tasks: [], records: [], projects: [], docs: [], favorites: [], recent: [], paired: false, locked: true }
+  function overview(includeDone=false) {
       const phones = devices().filter(d => {
         try { engine.requirePeer(d.device_id); return true } catch { return false }
       })
-      const rows = db.prepare<[], VaultRecord>('SELECT * FROM records ORDER BY captured_at_ms DESC').all()
+      const rows = db.prepare<[], VaultRecord>('SELECT * FROM records ORDER BY captured_at_ms DESC').all().filter(r=>!work.prefs.hidden.includes(r.record_uid))
       const byId = new Map(rows.map(r => [r.record_uid, r]))
       const related = new Map<string, string[]>()
-      const tasks = db.prepare<[], Reminder>("SELECT * FROM reminders WHERE status NOT IN ('DONE','CANCELED') ORDER BY notify_time_ms IS NULL, notify_time_ms").all()
-        .map(row => {
+      const tasks = db.prepare<[], Reminder>("SELECT * FROM reminders WHERE status <> 'CANCELED' ORDER BY notify_time_ms IS NULL, notify_time_ms").all()
+        .filter(row=> (includeDone || row.status!=='DONE') && !work.prefs.hidden.includes(row.task_uid)).map(row => {
           const task = taskView(row, phones.find(d => d.device_id === row.ack_device_id))
           const source = row.source_record_uid
           if (source) {
@@ -117,14 +124,85 @@ export function createActions(vault: PersonalAssistantVault, engine: SyncEngine,
       const records: Item[] = rows.map(row => ({ ...row, documents: links.documents[row.record_uid] ?? [],
         tasks: related.get(row.record_uid) ?? [] }))
       return { tasks, records, projects: projects(), docs: documents(), favorites: links.favorites, recent: links.recent,
-        paired: phones.length > 0, locked: false }
+        paired: phones.length > 0 }
+  }
+  return {
+    initialize: ()=>work.initialize(),
+    reconcile: ()=>work.reconcile(),
+    overview, candidates: () => currentTargets(views), targets,
+    workbench() {
+      const {tasks,records,paired}=overview(true)
+      return work.snapshot(tasks,records,paired)
+    },
+    saveWork(change:WorkChange,undo?:WorkChange) {
+      const versions=work.save(change)
+      const token=undo && work.recycle(dir=>{
+        for(const f of undo.files??[]) f.version=versions[f.id]
+        atomic(join(vault.vaultPath,dir,'previous.json'),JSON.stringify(undo,null,2))
+        return ()=>{work.save(undo)}
+      })
+      return {versions,token}
+    },
+    editTask(id:string,head:string,patch:Partial<Pick<import('../ui/types/assistant').TodoItem,'title'|'note'|'energy'|'projectId'>>) {
+      const t=vault.getReminder(id)
+      if(!t||t.latest_op_id!==head) throw new Error('事项已变化')
+      const {title,note,energy,projectId}=patch
+      work.prefs.todo[id]={...work.prefs.todo[id],...JSON.parse(JSON.stringify({title,note,energy,projectId}))}
+      work.save({})
+      host.changed()
+    },
+    copyBaseline(id:string) {
+      const p=work.project(id)
+      if(!p || !host.copy)throw new Error('项目交接单不可用')
+      host.copy(buildDesensitizedBaselineMarkdown(p).markdown)
+    },
+    locateAsset(id:string){
+      const r=getRecord(id)
+      const path=r.asset_rel_path??r.audio_rel_path
+      if(path)host.locate?.(localPath(vault.vaultPath,'assets',path))
+    },
+    restore(id:string) {work.restore(id);host.changed()},
+    clearDemo() {const token=work.clearDemo();host.changed();return token},
+    removeItem(kind:'todo'|'record', id:string) {
+      if(kind==='todo' && vault.getReminder(id)?.conflict_fork_json) throw new Error('请先裁决分叉')
+      const token=work.remove(kind,id);host.changed();return token
+    },
+    manage(cmd:FileCommand) {
+      if(cmd.action==='bind' && cmd.target) vault.getProject(cmd.target)
+      const token=work.catalog.manage(cmd,path=>host.locate?.(path),work.recycle)
+      host.changed()
+      return token
+    },
+    attach(name:string,data:Uint8Array,projectId?:string,docPath?:string) {
+      if(docPath) docs.read(docPath)
+      const result=work.attach(name,data,projectId)
+      if(docPath){links.documents[result.id]=[docPath];persist()}
+      host.changed()
+      return result
+    },
+    reschedule(id:string,head:string,date:string,time:string,lead?:number) {
+      const t=vault.getReminder(id)
+      if(!t||t.latest_op_id!==head||t.conflict_fork_json) throw new Error('事项已变化，请刷新')
+      const eventTimeMs=wallTimeToMs(date,time,Intl.DateTimeFormat().resolvedOptions().timeZone)
+      vault.applyReminderOperation({taskUid:id,baseOpId:head,opType:'RESCHEDULE',eventTimeMs,notifyTimeMs:eventTimeMs-(lead??t.lead_minutes)*60000})
+      host.changed()
     },
     preview,
     capture(input: Capture) {
       const text = input.text.trim()
       if (!text || text.length > 10000 || !['reminder', 'note'].includes(input.mode)) throw new Error('请填写内容')
-      const parsed = input.mode === 'reminder' ? preview(text) : null
+      const kind = input.category ?? (input.mode==='note'?'note':classify(text))
+      if (kind!=='reminder' && kind!=='note') {
+        const recordId=work.fileInput(kind,text)
+        host.changed()
+        return {recordId,until:0,target:undefined,taskId:undefined}
+      }
+      const parsed = kind==='reminder' ? preview(text) : null
       if (parsed?.needsClarification) throw new Error('请补充具体钟点')
+      if(parsed && input.at) {
+        parsed.event_time_ms=wallTimeToMs(input.at.date,input.at.time,parsed.time_zone_id)
+        parsed.notify_time_ms=parsed.event_time_ms-parsed.lead_minutes*60000
+      }
       const target = input.target ? validate(input.target) : undefined
       if (input.fromDoc) docs.read(input.fromDoc)
       const recent = currentTargets(views)
@@ -132,16 +210,18 @@ export function createActions(vault: PersonalAssistantVault, engine: SyncEngine,
       const row = input.source ? getRecord(input.source) : vault.saveRecord({
         source_type: parsed ? 'DESKTOP_INPUT' : 'QUICK_NOTE', raw_text: text,
         project_uid: target?.kind === 'project' ? target.id : null,
-        curation_tier: target || input.fromDoc ? 'LINKED_EVIDENCE' : 'RAW_STREAM',
+        curation_tier: target || input.fromDoc || parsed ? 'LINKED_EVIDENCE' : 'RAW_STREAM',
       })
+      if(input.source && parsed && row.curation_tier==='RAW_STREAM') vault.saveRecord({...row,curation_tier:'LINKED_EVIDENCE'})
       const doc = input.fromDoc ?? (target?.kind === 'doc' ? target.id : undefined)
       if (doc) {
         links.documents[row.record_uid] = [...new Set([doc, ...links.documents[row.record_uid] ?? []])]
         persist()
       }
       // Reversible automatic filing follows the source record without replacing a scheduled task.
-      const task = parsed && vault.createReminder({ ...parsed, title: parsed.title || text,
+      const task = parsed && vault.createReminder({ ...parsed, detail_note:input.note, title: parsed.title || text,
         project_uid: automatic ? null : row.project_uid, source_record_uid: row.record_uid })
+      if(task && input.energy) {work.prefs.todo[task.task_uid]={energy:input.energy}; work.save({})}
       const until = automatic ? Date.now() + 10000 : 0
       if (until) {
         receipts.set(row.record_uid, until)
@@ -167,6 +247,7 @@ export function createActions(vault: PersonalAssistantVault, engine: SyncEngine,
       const current = vault.getReminder(taskUid)
       if (!current || current.latest_op_id !== baseOpId || current.conflict_fork_json) throw new Error('事项已变化，请刷新')
       vault.applyReminderOperation({ taskUid, baseOpId, opType: 'COMPLETE' })
+      work.reconcile()
       host.changed()
     },
     chooseTime(taskUid: string, resolvedOpIds: string[], choice: string) {
@@ -180,21 +261,20 @@ export function createActions(vault: PersonalAssistantVault, engine: SyncEngine,
     },
     search(query: string) {
       if (typeof query !== 'string' || query.length > 250) throw new Error('搜索词过长')
-      return vault.search(query).map(hit => {
+      if(!query.trim()) return []
+      const core = vault.search(query).filter(hit=>!work.prefs.hidden.includes(hit.uid)).map(hit => {
         const projectId = hit.kind === 'DECISION' ? db.prepare('SELECT project_uid FROM decisions WHERE decision_uid=?')
           .pluck().get(hit.uid) as string : undefined
-        const sensitive = hit.kind === 'RECORD' ? getRecord(hit.uid).privacy_scope !== 'NORMAL' :
-          hit.kind === 'REMINDER' ? !!db.prepare(`SELECT 1 FROM reminders r LEFT JOIN records s
-            ON r.source_record_uid = s.record_uid WHERE r.task_uid=? AND (r.detail_note<>'' OR s.privacy_scope<>'NORMAL')`).get(hit.uid) :
-          hit.kind === 'DOCUMENT' && privateDocument(hit.uid)
         const start = Math.max(0, hit.body.indexOf(query) - 28)
-        return { ...hit, sensitive, projectId, body: hit.body.slice(start, start + 140) }
+        return { ...hit, projectId, body: hit.body.slice(start, start + 140) }
       })
+      const extra=work.find(query).filter(e=>!core.some(h=>e.uid===h.uid&&e.kind===h.kind))
+      return [...core.filter(x=>x.curation_tier==='LINKED_EVIDENCE'),...extra,...core.filter(x=>x.curation_tier==='RAW_STREAM')]
     },
     openDoc(path: string, track = true) {
       const doc = docs.read(path)
       if (track) visit({ kind: 'doc', id: path, name: posix.basename(path, '.md') })
-      return { ...doc, related: relatedRecords(path), sensitive: privateDocument(path) }
+      return { ...doc, related: relatedRecords(path) }
     },
     saveDoc(path: string, version: string, body: string) {
       if (typeof body !== 'string') throw new Error('文档格式错误')
@@ -228,7 +308,7 @@ export function createActions(vault: PersonalAssistantVault, engine: SyncEngine,
         devices: devices().map(d => ({ id: d.device_id, name: d.device_name, last: d.last_seen_at_ms, status: d.status,
           permissions: JSON.parse(d.permissions_health_json) as Partial<NonNullable<SyncEnvelope['permissionsHealth']>> })) }
     },
-    pair: host.pair, sync: host.sync, privacy: host.privacy,
+    pair: host.pair, sync: host.sync,
     revoke(id: string) { engine.revokeDeviceAndRotateMailboxKey(id); host.changed() },
     mail(config: MailConfig) {
       if (config.url) {
