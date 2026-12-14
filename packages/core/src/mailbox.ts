@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { WebDAVClient } from 'webdav'
+import type { AndroidRelease } from './androidRelease'
 import { seal, unseal } from './crypto'
 import type { SyncEngine } from './sync'
 import type { SyncEnvelope, SyncTransport } from './types'
@@ -34,6 +35,11 @@ export class WebDavEncryptedMailboxTransport implements SyncTransport {
       this.client = createClient(url, { ...auth, maxContentLength: LIMIT })
     }
     return this.client
+  }
+
+  async publishUpdate(id: string, release: AndroidRelease) {
+    const client = await this.open()
+    if (client) await release.deliver(client, this.engine, id)
   }
 
   private *pack(peerId: string, frame: SyncEnvelope) {

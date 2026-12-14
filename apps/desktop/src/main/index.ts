@@ -3,7 +3,7 @@ import { join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, clipboard, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, protocol, screen, session, shell, Tray } from 'electron'
 import { watch } from 'chokidar'
-import { LanDirectTransport, PersonalAssistantVault, SyncEngine, WebDavEncryptedMailboxTransport } from '@assistant/core'
+import { AndroidRelease, LanDirectTransport, PersonalAssistantVault, SyncEngine, WebDavEncryptedMailboxTransport } from '@assistant/core'
 import { mainActions, quickActions, shortcuts, type Mode, type Notice } from '../shared'
 import { allowed, createActions } from './actions'
 import { Documents, safePath } from './files'
@@ -110,6 +110,45 @@ async function start() {
     quick.focus()
     send(quick, { type: 'open', mode, recent: actions.candidates(), start })
   }
+  const releaseDir = resolve(process.env.ASSISTANT_ANDROID_RELEASES ||
+    (app.isPackaged ? join(app.getPath('documents'), 'SecretaryReleases') : join(app.getAppPath(), '../android/releases')))
+  const delivered = new Set<string>()
+  let release: AndroidRelease | undefined
+  let delivering = false
+  async function deliverUpdates() {
+    if (delivering || !keys.config.url || !release || !vault.db.open) return
+    delivering = true
+    const current = release, target = mailbox
+    try {
+      const ids = vault.db.prepare("SELECT device_id FROM paired_devices WHERE status='ACTIVE' AND platform='ANDROID'").pluck().all() as string[]
+      for (const id of ids) {
+        if (target !== mailbox || release !== current || !vault.db.open) break
+        try {
+          const token = current.info.sha256 + ':' + id + ':' + engine.requirePeer(id).public_key_b64
+          if (delivered.has(token)) continue
+          await target.publishUpdate(id, current)
+          if (target === mailbox && release === current) delivered.add(token)
+        } catch { /* 单台手机投递失败不影响其他设备，下轮重试。 */ }
+      }
+    } finally { delivering = false }
+  }
+  async function readRelease() {
+    try {
+      const next = await AndroidRelease.load(releaseDir)
+      if (!next || (release && release.info.versionCode >= next.info.versionCode)) return
+      release = next
+      delivered.clear()
+      lan.setAndroidRelease(next)
+      void deliverUpdates()
+    } catch { console.warn('安卓更新包校验失败，请重新发包') }
+  }
+  let releaseWatcher: ReturnType<typeof watch> | undefined
+  const watchError = () => console.warn('无法监听安卓发包目录')
+  try {
+    mkdirSync(releaseDir, { recursive: true })
+    releaseWatcher = watch(join(releaseDir, 'latest.json'), { followSymlinks: false })
+    releaseWatcher.on('add', readRelease).on('change', readRelease).on('error', watchError)
+  } catch { watchError() }
   let syncing = false
   async function sync() {
     if (syncing || !keys.config.url) return
@@ -126,6 +165,8 @@ async function start() {
     mail(config) {
       keys.save(config)
       mailbox = new WebDavEncryptedMailboxTransport(engine, keys.config)
+      delivered.clear()
+      void deliverUpdates()
       changed()
     },
     status: () => ({ lan: lanStatus, url: keys.config.url, username: keys.config.username, shortcuts: failed }),
@@ -181,11 +222,15 @@ async function start() {
     }
     changed()
   })
-  const periodic = setInterval(() => void sync().catch(() => {}), 60000)
+  const periodic = setInterval(() => {
+    void sync().catch(() => {})
+    void deliverUpdates()
+  }, 60000)
   app.on('will-quit', () => {
     clearInterval(periodic)
     globalShortcut.unregisterAll()
     void watcher.close()
+    void releaseWatcher?.close()
     void lan.close()
     vault.close()
     tray?.destroy()

@@ -4,6 +4,7 @@
   "packageManager": "pnpm@10.6.4",
   "engines": { "node": ">=20" },
   "scripts": {
+    "android:publish": "node scripts/publish-android.mjs",
     "test": "vitest run",
     "typecheck": "tsc -p packages/core --noEmit"
   },

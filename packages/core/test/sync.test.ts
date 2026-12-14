@@ -1,13 +1,15 @@
-import { generateKeyPairSync, randomBytes } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { LanDirectTransport, PersonalAssistantVault, rebuildIndexFromVault, scheduleState,
+import WebSocket from 'ws'
+import { AndroidRelease, LanDirectTransport, PersonalAssistantVault, rebuildIndexFromVault, scheduleState,
   SyncEngine, WebDavEncryptedMailboxTransport } from '../src'
-import { unseal } from '../src/crypto'
+import { seal, unseal } from '../src/crypto'
 
+let endpoint: string
 let root: string
 let pc: SyncEngine
 let phone: SyncEngine
@@ -30,7 +32,7 @@ beforeEach(async () => {
   phone = device('phone')
   server = new LanDirectTransport(pc)
   client = new LanDirectTransport(phone)
-  await server.start('127.0.0.1')
+  endpoint = (await server.start('127.0.0.1'))[0]
   const { payload, svg } = await server.createPairingCode()
   expect(svg).toContain('<svg')
   expect(Object.keys(payload).sort()).toEqual(['addresses', 'code', 'fingerprint'])
@@ -98,7 +100,7 @@ async function mailbox() {
         <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`).join('')
       res.writeHead(207, { 'Content-Type': 'application/xml' })
         .end(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">${rows}</d:multistatus>`)
-    } else if (req.method === 'GET') res.end(files.get(key))
+    } else if (req.method === 'GET' && files.has(key)) res.end(files.get(key))
     else if (req.method === 'DELETE') { files.delete(key); res.writeHead(204).end() }
     else res.writeHead(404).end()
   })
@@ -179,4 +181,58 @@ it('吊销旧机拒绝握手，新机与新信封隔离，冷重建不恢复旧�
     expect(() => fresh.requirePeer('phone')).toThrow('DEVICE_REVOKED')
     expect(() => fresh.requirePeer('replacement')).toThrow('重新扫码')
   } finally { dav.close() }
+})
+
+it('发包即向已认证手机发事件，局域网与 WebDAV 更新包独立于个人资料且逐块可验证', async () => {
+  const dav = await mailbox()
+  const phoneKey = phone.identity.public_key_b64
+  const socket = new WebSocket(endpoint, { headers: { 'x-device-id': 'phone', 'x-public-key': phoneKey } })
+  const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
+  try {
+    const hello = JSON.parse((await once(socket, 'message'))[0].toString())
+    const key = phone.sessionKey(pc.identity.public_key_b64, Buffer.from(hello.nonce, 'base64'))
+    let seq = 0
+    async function request(body: object) {
+      const index = seq++
+      const incoming = once(socket, 'message')
+      socket.send(seal(key, Buffer.from(JSON.stringify(body)), 'request/' + index))
+      return JSON.parse(unseal(key, (await incoming)[0], 'response/' + index).toString())
+    }
+    await request({ type: 'auth', name: '手机', platform: 'ANDROID' })
+    expect(await request({ type: 'androidUpdate', watch: true })).toBeNull()
+    const bytes = randomBytes(300_000)
+    const sha256 = hash(bytes)
+    const info = { versionName:'1.2', versionCode:3, notes:'新版本说明', sha256, size:bytes.length }
+    writeFileSync(join(root,'latest.json'), JSON.stringify(info))
+    writeFileSync(join(root,sha256+'.apk'),bytes)
+    const release = (await AndroidRelease.load(root))!
+    const event = once(socket, 'message')
+    server.setAndroidRelease(release)
+    expect(JSON.parse(unseal(key,(await event)[0],'update/0').toString())).toEqual(info)
+    const fetchChunk = async (offset: number) => Buffer.from(await request({type:'androidChunk',sha256,offset}),'base64')
+    expect(Buffer.concat([await fetchChunk(0),await fetchChunk(262144)]).equals(bytes)).toBe(true)
+    const out = new WebDavEncryptedMailboxTransport(pc,dav.config)
+    await out.publishUpdate('phone',release)
+    const tag = hash(phoneKey + '.' + pc.identity.public_key_b64)
+    const aad = 'android-update/' + tag
+    const pointer = dav.files.get('/secretary_updates/'+tag+'.bin')!
+    expect(pointer.includes('新版本说明')).toBe(false)
+    const secret = phone.mailboxKey('pc',pointer.subarray(0,32)).key
+    expect(JSON.parse(unseal(secret,pointer.subarray(32),aad).toString())).toEqual(info)
+    const blob = dav.files.get('/secretary_updates/'+hash(tag+sha256)+'.bin')!
+    expect(blob.includes(bytes.subarray(0,256))).toBe(false)
+    const parts = [blob.subarray(32,32+262144+28),blob.subarray(32+262144+28)]
+    expect(Buffer.concat(parts.map((part,i) => unseal(secret,part,aad+'/'+sha256+'/'+i*262144))).equals(bytes)).toBe(true)
+    await out.publishUpdate('phone',release)
+    expect(dav.files.size).toBe(2)
+    expect(dav.files.get('/secretary_updates/'+tag+'.bin')).toBe(pointer)
+    expect(pc.vault.deviceSeq('pc')).toBe(0)
+    pc.revokeDeviceAndRotateMailboxKey('phone')
+    await expect(out.publishUpdate('phone',release)).rejects.toThrow('DEVICE_REVOKED')
+    writeFileSync(join(root,sha256+'.apk'),randomBytes(bytes.length))
+    await expect(AndroidRelease.load(root)).rejects.toThrow('校验失败')
+  } finally {
+    socket.terminate()
+    dav.close()
+  }
 })

@@ -4,6 +4,7 @@ import { networkInterfaces } from 'node:os'
 import { Bonjour } from 'bonjour-service'
 import QRCode from 'qrcode'
 import WebSocket, { WebSocketServer } from 'ws'
+import type { AndroidRelease } from './androidRelease'
 import { AssetTransfer, type Asset } from './assets'
 import { fingerprint, seal, unseal } from './crypto'
 import type { SyncEngine } from './sync'
@@ -17,6 +18,8 @@ export interface PairingPayload {
 }
 
 type Request =
+  | { type: 'androidUpdate', watch?: boolean }
+  | { type: 'androidChunk', sha256: string, offset: number }
   | { type: 'auth', code?: string, name: string, platform: DeviceStatus['platform'] }
   | { type: 'sync', frame: SyncEnvelope }
   | { type: 'bootstrap' | 'list' }
@@ -47,6 +50,15 @@ function reply(socket: WebSocket) {
 }
 
 export class LanDirectTransport implements SyncTransport {
+  private release?: AndroidRelease
+  private readonly subscribers = new Set<() => void>()
+
+  setAndroidRelease(release: AndroidRelease) {
+    if (this.release && this.release.info.versionCode >= release.info.versionCode) return
+    this.release = release
+    for (const notify of this.subscribers) notify()
+  }
+
   private server?: WebSocketServer
   private bonjour?: Bonjour
   private addresses: string[] = []
@@ -117,6 +129,15 @@ export class LanDirectTransport implements SyncTransport {
     let files: AssetTransfer | undefined
     const timeout = setTimeout(() => socket.terminate(), 10_000)
     socket.on('close', () => clearTimeout(timeout))
+    let event = 0
+    const notify = () => {
+      try {
+        if (this.engine.requirePeer(id).public_key_b64 !== publicKey) throw new Error()
+        const bytes = Buffer.from(JSON.stringify(this.release!.info))
+        socket.send(seal(key, bytes, 'update/' + event++))
+      } catch { socket.close(1008) }
+    }
+    socket.on('close', () => this.subscribers.delete(notify))
     const handle = (request: Request) => {
       this.engine.assertAllowed(id, publicKey)
       if (!authenticated && request.type === 'auth') {
@@ -134,11 +155,22 @@ export class LanDirectTransport implements SyncTransport {
         return this.engine.identity
       }
       if (!authenticated || this.engine.requirePeer(id).public_key_b64 !== publicKey) throw new Error('未授权')
+      if (request.type === 'androidUpdate' || request.type === 'androidChunk') {
+        if (this.engine.requirePeer(id).platform !== 'ANDROID') throw new Error('仅手机可用')
+        if (request.type === 'androidUpdate') {
+          if (request.watch) this.subscribers.add(notify)
+          return this.release?.info ?? null
+        }
+        if (!this.release) throw new Error('没有可用安装包')
+        return this.release.read(request.sha256, request.offset).toString('base64')
+      }
       if (request.type === 'bootstrap') return this.engine.exportActiveBootstrapSnapshot()
       if (request.type === 'sync') {
         this.engine.receiveEnvelope(request.frame, id)
         synced = true
-        return this.engine.buildEnvelope(id)
+        const frame = this.engine.buildEnvelope(id)
+        return this.release && this.engine.requirePeer(id).platform === 'ANDROID'
+          ? { ...frame, androidUpdate: this.release.info } : frame
       }
       if (!synced) throw new Error('先同步操作')
       files ??= new AssetTransfer(this.engine.vault.vaultPath)
