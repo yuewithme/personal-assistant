@@ -11,6 +11,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs && vite build",
+    "build:web": "vite build --mode web && node scripts/distribute.mjs web",
+    "build:portable": "pnpm run build && node scripts/distribute.mjs windows",
     "start": "electron .",
     "dev": "pnpm run build && pnpm start"
   },

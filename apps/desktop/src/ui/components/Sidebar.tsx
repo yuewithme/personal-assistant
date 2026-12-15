@@ -141,7 +141,7 @@ export function Sidebar() {
                             ...(folder.id==='root'?[]:[
                               {id:'duplicate',label:'创建目录副本',icon:CopyPlus,onClick:()=>void manage({action:'copy',id:folder.id})},
                               {id:'rename',label:'重命名目录',icon:Edit3,onClick:()=>openRenameModal({kind:'folder' as const,id:folder.id,currentName:folder.name})},
-                              {id:'locate',label:'在资源管理器中定位',icon:ExternalLink,onClick:()=>void manage({action:'locate',id:folder.id})},
+                              ...(window.assistant.web?[]:[{id:'locate',label:'在资源管理器中定位',icon:ExternalLink,onClick:()=>void manage({action:'locate',id:folder.id})}]),
                               {id:'trash',label:'移至回收站',icon:Trash2,onClick:()=>void manage({action:'trash',id:folder.id})},
                             ]),
                             {
@@ -221,7 +221,7 @@ export function Sidebar() {
                                           currentName: file.name,
                                         }),
                                     },
-                                    {id:'locate',label:'在资源管理器中定位',icon:ExternalLink,onClick:()=>void manage({action:'locate',id:file.id})},
+                                    ...(window.assistant.web?[]:[{id:'locate',label:'在资源管理器中定位',icon:ExternalLink,onClick:()=>void manage({action:'locate',id:file.id})}]),
                                     {
                                       id: 'f-dup',
                                       label: '创建本地副本',
@@ -259,7 +259,7 @@ export function Sidebar() {
   const todayBadge = openTodayTodoCount + pendingDecisionCount;
 
   const hasPermissionDegraded = state.deviceHealth.permissions.some((p) => !p.ok);
-  const deviceDotColor = !state.deviceHealth.connected
+  const deviceDotColor = window.assistant.web ? 'bg-[#137660]' : !state.deviceHealth.connected
     ? 'bg-[#B43832]'
     : hasPermissionDegraded
       ? 'bg-[#D98218]'
@@ -323,7 +323,7 @@ export function Sidebar() {
         <button
           type="button"
           onClick={() => navigate({ type: 'devices' })}
-          title={state.deviceHealth.connectionLabel}
+          title={window.assistant.web?'下载客户端':state.deviceHealth.connectionLabel}
           className={`w-9 h-9 rounded-md flex items-center justify-center relative cursor-pointer ${
             route.type === 'devices' ? 'bg-white text-[#137660]' : 'text-[#515B55] hover:bg-[#E4E8E0]'
           }`}
@@ -494,7 +494,7 @@ export function Sidebar() {
         {/* Group 2: 本地资料空间 */}
         <div className="space-y-3.5">
           <div>
-            <div className="px-2.5 mb-1.5 text-[11px] font-medium text-[#7B857F]">本地资料空间</div>
+            <div className="px-2.5 mb-1.5 text-[11px] font-medium text-[#7B857F]">{window.assistant.web?'共享资料空间':'本地资料空间'}</div>
             <nav className="space-y-0.5">
               <button
                 type="button"
@@ -639,9 +639,9 @@ export function Sidebar() {
         >
           <span className={`w-2 h-2 rounded-full shrink-0 ${deviceDotColor}`} />
           <div className="min-w-0 flex-1">
-            <div className="text-[12px] font-medium truncate">设备配对与系统体检</div>
+            <div className="text-[12px] font-medium truncate">{window.assistant.web?'客户端与资料库':'设备配对与系统体检'}</div>
             <div className="text-[11px] text-[#6B7670] truncate">
-              {state.deviceHealth.connectionLabel}
+              {window.assistant.web?'网页共享 · 下载客户端':state.deviceHealth.connectionLabel}
             </div>
           </div>
         </button>

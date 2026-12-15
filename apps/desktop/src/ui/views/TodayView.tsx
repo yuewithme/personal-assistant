@@ -369,7 +369,7 @@ export function TodayView() {
             </div>
 
             <div className="p-3.5 rounded-lg bg-[#FAFBF9] border border-[#E5E7E2] flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[12.5px] text-[#515B55]">手机端真实排程回执</span>
+              <span className="text-[12.5px] text-[#515B55]">{window.assistant.web?'网页版待办':'手机端真实排程回执'}</span>
               <ReceiptBadge
                 status={todo.receiptStatus}
                 label={todo.receiptLabel}
@@ -559,7 +559,7 @@ export function TodayView() {
                           </span>
                           <span className="text-[#B8C0BA]">·</span>
                           <span className="text-[#137660] font-medium">
-                            手机提醒：{parsed.remindTime}
+                            {window.assistant.web?'计划提醒时间':'手机提醒'} {parsed.remindTime}
                           </span>
                           <span className="text-[#B8C0BA]">·</span>
                         </>

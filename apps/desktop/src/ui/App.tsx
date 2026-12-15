@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { PhoneStreamView } from './views/PhoneStreamView'
 import { CheckCircle2 } from 'lucide-react';
+const WebTools = lazy(()=>import('../web/WebTools'))
 const BitableView = lazy(()=>import('./components/BitableView').then(m=>({default:m.BitableView})))
 import { ContactDrawer } from './components/ContactDrawer';
 import { ContextMenu } from './components/ContextMenu';
@@ -29,7 +30,7 @@ function MainWorkspace() {
   if (route.type === 'ledger') return <LedgerView />;
   if (route.type === 'favorites') return <CollectionView mode="favorites" />;
   if (route.type === 'recent') return <CollectionView mode="recent" />;
-  if (route.type === 'devices') return <DevicesView />;
+  if (route.type === 'devices') return window.assistant.web ? <WebTools downloads/> : <DevicesView />;
   if (route.type === 'project') return <ProjectWorkbenchView projectId={route.projectId} />;
 
   if (route.type === 'file') {
@@ -74,7 +75,17 @@ function WorkbenchShell() {
   const { contextMenu, closeContextMenu } = useAssistant();
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-[#F7F8F6] text-[#1C211E]">
+    <div className={"h-screen w-screen overflow-hidden flex bg-[#F7F8F6] text-[#1C211E]"+(window.assistant.web?" flex-col":"")}>
+      {window.assistant.web && <div className="flex shrink-0 items-center justify-between gap-2 bg-[#e5f2eb] text-[#115f4f] px-3 py-2 text-xs">
+        <span>共享工作台 · 所有人可查看和编辑<span className="hidden sm:inline">，请勿填写私人信息。网页数据与客户端分开。</span></span>
+        <div className="flex gap-3 font-medium whitespace-nowrap">
+          <span className="hidden sm:inline">下载客户端</span>
+          <a className="underline" download href="./downloads/personal-assistant-windows.zip">Windows</a>
+          <a className="underline" download href="./downloads/personal-assistant-android.apk">Android</a>
+        </div>
+      </div>}
+      <div className={window.assistant.web?"flex min-h-0 flex-1 overflow-x-auto":"contents"}>
+      <div className={window.assistant.web?'flex w-full min-w-[970px]':'contents'}>
       <Sidebar />
 
       <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
@@ -84,6 +95,7 @@ function WorkbenchShell() {
         </main>
       </div>
 
+      </div></div>
       {/* Contextual Drawers & Global Floating Overlays */}
       <RestTrayDrawer />
       <ContactDrawer />
@@ -91,6 +103,7 @@ function WorkbenchShell() {
       <QuickCreateModal />
       <RenameModal />
       <ContextMenu menu={contextMenu} onClose={closeContextMenu} />
+      {window.assistant.web && <Suspense fallback={null}><WebTools/></Suspense>}
       <ToastBar />
     </div>
   );

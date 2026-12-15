@@ -35,7 +35,7 @@ export function TopBar() {
   else if (route.type === 'ledger') breadcrumbs = ['秘书中枢', '账本与契约'];
   else if (route.type === 'favorites') breadcrumbs = ['本地资料空间', '收藏'];
   else if (route.type === 'recent') breadcrumbs = ['本地资料空间', '最近使用'];
-  else if (route.type === 'devices') breadcrumbs = ['系统舱', '设备配对与系统体检'];
+  else if (route.type === 'devices') breadcrumbs = window.assistant.web ? ['网页版','客户端与资料库'] : ['系统舱', '设备配对与系统体检'];
   else if (route.type === 'project') {
     const proj = state.projects.find((p) => p.id === route.projectId);
     breadcrumbs = ['进行中的项目', proj?.name || '项目'];
@@ -48,6 +48,7 @@ export function TopBar() {
     isStarred = Boolean(file?.starred);
   }
 
+  if (window.assistant.web && breadcrumbs[0] === '本地资料空间') breadcrumbs[0]='共享资料空间'
   return (
     <header className="h-12 shrink-0 bg-[#FFFFFF] border-b border-[#E5E7E2] px-4 flex items-center justify-between gap-4 select-none">
       {/* Left: Collapse + Breadcrumb + Star */}
@@ -143,9 +144,9 @@ export function TopBar() {
         >
           <Zap className="w-3.5 h-3.5 shrink-0" />
           <span>极速胶囊</span>
-          <span className="hidden xl:inline text-[10px] font-mono opacity-85 ml-0.5">
+          {!window.assistant.web && <span className="hidden xl:inline text-[10px] font-mono opacity-85 ml-0.5">
             Ctrl+Alt+R/N
-          </span>
+          </span>}
         </button>
       </div>
     </header>

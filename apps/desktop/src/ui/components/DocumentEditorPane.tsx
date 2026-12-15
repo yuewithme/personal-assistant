@@ -112,7 +112,7 @@ function localImage(url:string,file:WorkspaceFile){
   const value=url.replace(/^\.?\/?assets\//,'/assets/')
   const target=new URL(value,'vault-media://local/'+(file.path??'docs/index.md'))
   if(target.protocol!=='vault-media:'||target.host!=='local'||!target.pathname.startsWith('/assets/'))return ''
-  return target.href
+  return window.assistant.web ? new URL('./media'+target.pathname,location.href).href : target.href
 }
 
 type Heading={id:string,depth:number,title:string}

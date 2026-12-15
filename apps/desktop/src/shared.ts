@@ -25,7 +25,7 @@ export type Notice =
 
 export type Actions = ReturnType<typeof createActions>
 export type Bridge = { [K in keyof Actions]: (...args: Parameters<Actions[K]>) => Promise<Awaited<ReturnType<Actions[K]>>> }
-  & { onNotice: (fn: (notice: Notice) => void) => () => void }
+  & { web?: boolean, onNotice: (fn: (notice: Notice) => void) => () => void }
 export type Overview = Awaited<ReturnType<Bridge['overview']>>
 export type Health = Awaited<ReturnType<Bridge['health']>>
 export type DocumentData = Awaited<ReturnType<Bridge['openDoc']>>
@@ -58,5 +58,5 @@ export function dayAfter(date: string, n: number) {
   return dateKey(day.setDate(day.getDate()+n))
 }
 export const clock = (ms: number) => new Date(ms).toTimeString().slice(0,5)
-export const media = (path:string) => 'vault-media://local/'+path.split('/').map(encodeURIComponent).join('/')
+export const media = (path:string) => (typeof window!=='undefined' && window.assistant?.web ? './media/' : 'vault-media://local/')+path.split('/').map(encodeURIComponent).join('/')
 export type FileCommand = { action: 'folder'|'copy'|'move'|'rename'|'bind'|'locate'|'trash', id?:string, name?:string, target?:string }

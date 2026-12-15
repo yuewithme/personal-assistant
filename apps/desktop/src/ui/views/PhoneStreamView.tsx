@@ -82,7 +82,7 @@ export function PhoneStreamView(){
               <button className="chip" onClick={()=>{edit({id:r.id,text:r.spokenNote||r.ocrText||'查看附件'});times([])}}>派生待办</button>
               {r.linkedDocIds.map(d=><button className="chip" key={d.id} onClick={()=>navigate({type:'file',fileId:d.id})}>↗ {d.title}</button>)}
               {r.tasks?.map(t=><button key={t} className="chip" onClick={()=>navigate({type:'today'},t)}>↗ 查看待办</button>)}
-              {(r.asset||r.audio)&&<button className="chip" onClick={()=>api.locateAsset(r.id)}>定位原件</button>}
+              {!api.web&&(r.asset||r.audio)&&<button className="chip" onClick={()=>api.locateAsset(r.id)}>定位原件</button>}
               <button className="chip" onClick={()=>deleteStreamItem(r.id)}>删除</button>
             </div>
             {draft?.id===r.id&&<div className="mt-3"><input className="field mb-2" autoFocus value={draft.text} onChange={e=>edit({...draft,text:e.target.value})}/>
